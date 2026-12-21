@@ -252,7 +252,8 @@ def friendly(e: Exception) -> str:
     if name == "SessionReadOnly":
         return "the token only allows read-only sessions."
     if name == "UserNotLoggedIn":
-        return "the card needs a different PIN (e.g. the SO PIN) to delete objects."
+        return ("the card reports that the login doesn't allow deleting this object. "
+                "This tool logs in only with the user PIN.")
     return f"{name}: {e}"
 
 
