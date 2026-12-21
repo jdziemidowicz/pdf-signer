@@ -91,8 +91,9 @@ class SignDialog(Adw.Dialog):
 
         # Certificates
         self.cert_group = Adw.PreferencesGroup(title="Certificate")
-        refresh = Gtk.Button(icon_name="view-refresh-symbolic", valign=Gtk.Align.CENTER,
-                             tooltip_text="Rescan tokens")
+        self.refresh_btn = refresh = Gtk.Button(
+            icon_name="view-refresh-symbolic", valign=Gtk.Align.CENTER,
+            tooltip_text="Rescan tokens")
         refresh.add_css_class("flat")
         refresh.connect("clicked", lambda *_: self.scan())
         self.cert_group.set_header_suffix(refresh)
@@ -136,6 +137,9 @@ class SignDialog(Adw.Dialog):
             self.cert_group.add(r)
 
     def scan(self):
+        if not self.refresh_btn.get_sensitive():
+            return  # a scan is already running
+        self.refresh_btn.set_sensitive(False)
         spinner_row = Adw.ActionRow(title="Looking for tokens…")
         spinner_row.add_prefix(Adw.Spinner())
         self._set_cert_rows([spinner_row])
@@ -153,6 +157,7 @@ class SignDialog(Adw.Dialog):
         threading.Thread(target=work, daemon=True).start()
 
     def _scan_done(self, entries, errors, modules):
+        self.refresh_btn.set_sensitive(True)
         # Expired (or not yet valid) certificates can't sign: don't offer them.
         hidden = sum(1 for e in entries if e.expired)
         entries = [e for e in entries if not e.expired]
