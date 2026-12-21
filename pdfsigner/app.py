@@ -73,7 +73,9 @@ class MainWindow(Adw.ApplicationWindow):
         self.view.connect("selection-changed", self._on_selection_changed)
         self.scroller = Gtk.ScrolledWindow(hexpand=True, vexpand=True)
         self.scroller.add_css_class("pdf-canvas")
-        self.scroller.set_child(self.view)
+        # The page fills the viewport, so "scroll to the focused widget" would
+        # jump to its end whenever focus returns to it (e.g. a dialog closes).
+        self.scroller.set_child(Gtk.Viewport(child=self.view, scroll_to_focus=False))
         self.scroller.get_hadjustment().connect("notify::page-size", self._on_viewport_resize)
 
         # bottom bar: hint, page navigation, zoom
