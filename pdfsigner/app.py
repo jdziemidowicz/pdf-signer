@@ -369,8 +369,8 @@ class MainWindow(Adw.ApplicationWindow):
         req = signing.SignRequest(
             input_path=self.path, output_path=out_path, entry=entry, pin=pin,
             placement=self.view.placement(), appearance=c.appearance,
-            image_path=c.image_path, show_date=c.show_date, reason=c.reason,
-            location=c.location, tsa_url=c.tsa_url, ltv=c.ltv)
+            image_path=c.image_path, show_date=c.show_date,
+            tsa_url=c.tsa_url, ltv=c.ltv)
         self.busy = True
         self.stack.set_visible_child_name("busy")
         self._update_ui()

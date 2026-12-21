@@ -181,14 +181,6 @@ class SignDialog(Adw.Dialog):
         auth.add(self.pin_hint)
         page.add(auth)
 
-        # Details
-        details = Adw.PreferencesGroup(title="Details")
-        self.reason_row = Adw.EntryRow(title="Reason (optional)", text=config.reason)
-        self.location_row = Adw.EntryRow(title="Location (optional)", text=config.location)
-        details.add(self.reason_row)
-        details.add(self.location_row)
-        page.add(details)
-
         self.connect("closed", lambda *_: self.scanner.cancel(self._scan_done))
         self.scan()
 
@@ -360,8 +352,6 @@ class SignDialog(Adw.Dialog):
         e = self.selected
         if e is None:
             return
-        self.config.reason = self.reason_row.get_text().strip()
-        self.config.location = self.location_row.get_text().strip()
         if not e.locked:
             self.config.last_module = e.module
             self.config.last_token_serial = e.token_serial

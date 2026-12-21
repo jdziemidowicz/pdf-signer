@@ -26,8 +26,6 @@ class Config:
     image_path: str = ""  # empty = bundled default image
     appearance: str = APPEARANCE_IMAGE_TEXT
     show_date: bool = True
-    reason: str = ""
-    location: str = ""
     # RFC 3161 timestamp server (empty = no timestamp)
     tsa_url: str = ""
     # Verify signatures online: EU Trusted List + OCSP/CRL revocation checks

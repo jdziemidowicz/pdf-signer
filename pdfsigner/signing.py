@@ -118,8 +118,6 @@ class SignRequest:
     appearance: str = APPEARANCE_IMAGE_TEXT
     image_path: str = ""
     show_date: bool = True
-    reason: str = ""
-    location: str = ""
     tsa_url: str = ""
     ltv: bool = True  # embed long-term validation data (needs network)
 
@@ -132,10 +130,6 @@ def stamp_text(signer_name: str, req: SignRequest) -> str:
     lines = ["Digitally signed by", _esc(signer_name)]
     if req.show_date:
         lines.append("Date: %(ts)s")
-    if req.reason:
-        lines.append("Reason: " + _esc(req.reason))
-    if req.location:
-        lines.append("Location: " + _esc(req.location))
     return "\n".join(lines)
 
 
@@ -318,8 +312,6 @@ def sign(req: SignRequest) -> list[str]:
             field_name=field_name,
             md_algorithm="sha256",
             subfilter=SigSeedSubFilter.PADES,
-            reason=req.reason or None,
-            location=req.location or None,
             name=signer_name or None,
         )
         timestamper = None
