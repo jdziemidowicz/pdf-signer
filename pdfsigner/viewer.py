@@ -248,13 +248,18 @@ class PageView(Gtk.Widget):
         else:
             if abs(dx) < 4 and abs(dy) < 4:
                 return
-            pw, ph = self.page_size()
-            x0, y0 = ox, oy
-            x1 = min(max(ox + dx / z, 0), pw)
-            y1 = min(max(oy + dy / z, 0), ph)
-            self.selection = [min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)]
+            self.selection = self._drawn_rect(dx, dy)
             self.selection_page = self.page_index
         self.queue_draw()
+
+    def _drawn_rect(self, dx, dy):
+        """The box spanned by a new drag from its origin by (dx, dy) pixels."""
+        z = self.zoom
+        ox, oy = self._drag_origin
+        pw, ph = self.page_size()
+        x1 = min(max(ox + dx / z, 0), pw)
+        y1 = min(max(oy + dy / z, 0), ph)
+        return [min(ox, x1), min(oy, y1), abs(x1 - ox), abs(y1 - oy)]
 
     def _on_drag_end(self, gesture, dx, dy):
         mode, self._drag_mode = self._drag_mode, None
@@ -268,7 +273,9 @@ class PageView(Gtk.Widget):
                 w, h = self.default_size
                 self.selection = self._clamp(ox - w / 2, oy - h / 2, w, h)
             else:
-                self.selection = self._clamp(*self.selection)
+                # Build the box from the drag itself: the last update may have
+                # been under the threshold, leaving no box (or another page's).
+                self.selection = self._clamp(*self._drawn_rect(dx, dy))
             self.selection_page = self.page_index
         self.queue_draw()
         self.emit("selection-changed")
