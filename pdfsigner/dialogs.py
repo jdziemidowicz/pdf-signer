@@ -63,7 +63,8 @@ def friendly_error(exc: BaseException) -> str:
 
 
 class SignDialog(Adw.Dialog):
-    """Pick certificate, enter PIN, choose output file. Calls on_sign(entry, pin, out_path)."""
+    """Pick certificate and enter PIN; Sign asks where to save (the original file
+    name is the default). Calls on_sign(entry, pin, out_path)."""
 
     def __init__(self, config: Config, input_path: str, on_sign):
         super().__init__(title="Sign Document", content_width=560)
@@ -71,8 +72,8 @@ class SignDialog(Adw.Dialog):
         self.on_sign = on_sign
         self.entries: list[tok.CertEntry] = []
         self.selected: tok.CertEntry | None = None
-        base, _ = os.path.splitext(input_path)
-        self.output_path = base + "-signed.pdf"
+        self.input_path = input_path
+        self._choosing_output = False
 
         view = Adw.ToolbarView()
         header = Adw.HeaderBar(show_end_title_buttons=False, show_start_title_buttons=False)
@@ -117,12 +118,6 @@ class SignDialog(Adw.Dialog):
         self.location_row = Adw.EntryRow(title="Location (optional)", text=config.location)
         details.add(self.reason_row)
         details.add(self.location_row)
-        self.out_row = Adw.ActionRow(title="Save as", subtitle=self.output_path,
-                                     subtitle_lines=2)
-        change = Gtk.Button(label="Change…", valign=Gtk.Align.CENTER)
-        change.connect("clicked", self._on_change_output)
-        self.out_row.add_suffix(change)
-        details.add(self.out_row)
         page.add(details)
 
         self.scan()
@@ -248,13 +243,19 @@ class SignDialog(Adw.Dialog):
 
     # ----- output -----------------------------------------------------------
 
-    def _on_change_output(self, *_):
+    def _on_sign_clicked(self, *_):
+        if not self.sign_btn.get_sensitive() or self._choosing_output:
+            return
+        # Ask where to save; the original file is the default (the chooser
+        # asks before overwriting it). Cancelling returns to this dialog.
         dlg = Gtk.FileDialog(title="Save Signed PDF")
-        dlg.set_initial_folder(Gio.File.new_for_path(os.path.dirname(self.output_path)))
-        dlg.set_initial_name(os.path.basename(self.output_path))
+        dlg.set_initial_folder(Gio.File.new_for_path(
+            os.path.dirname(os.path.abspath(self.input_path))))
+        dlg.set_initial_name(os.path.basename(self.input_path))
         dlg.set_filters(_filters(_filter("PDF documents", ["application/pdf"], ["*.pdf"])))
 
         def done(d, res):
+            self._choosing_output = False
             try:
                 f = d.save_finish(res)
             except GLib.Error:
@@ -263,15 +264,15 @@ class SignDialog(Adw.Dialog):
                 path = f.get_path()
                 if not path.lower().endswith(".pdf"):
                     path += ".pdf"
-                self.output_path = path
-                self.out_row.set_subtitle(GLib.markup_escape_text(path))
+                self._start_signing(path)
 
+        self._choosing_output = True
         dlg.save(self.get_root(), None, done)
 
-    def _on_sign_clicked(self, *_):
-        if not self.sign_btn.get_sensitive():
-            return
+    def _start_signing(self, out):
         e = self.selected
+        if e is None:
+            return
         self.config.reason = self.reason_row.get_text().strip()
         self.config.location = self.location_row.get_text().strip()
         if not e.locked:
@@ -280,7 +281,6 @@ class SignDialog(Adw.Dialog):
             self.config.last_cert_id = e.cert_id.hex()
         self.config.save()
         pin = self.pin_row.get_text() or None
-        out = self.output_path
         self.close()
         self.on_sign(e, pin, out)
 

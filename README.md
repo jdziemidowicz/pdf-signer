@@ -45,7 +45,8 @@ To run from the source tree without installing, use `./run.sh [file.pdf]`.
    Drag the box to move it, drag its corner to resize it, press Delete to
    remove it.
 3. Press **Sign…** (Ctrl+S). Pick the certificate, enter the PIN, and optionally
-   add a reason or location. The output defaults to `name-signed.pdf`.
+   add a reason or location. Press **Sign** and choose where to save; the
+   original file name is the default, so you can sign the file in place.
 4. The signed document is reopened so you can check the result.
 
 Signature appearance, the timestamp server and extra drivers are in
