@@ -23,7 +23,7 @@ class Config:
     last_token_serial: str = ""
     last_cert_id: str = ""  # hex
     # Visible signature
-    image_path: str = ""  # empty = bundled default image
+    image_path: str = ""  # empty = no image, the stamp shows text only
     appearance: str = APPEARANCE_IMAGE_TEXT
     show_date: bool = True
     # RFC 3161 timestamp server (empty = no timestamp)

@@ -370,15 +370,16 @@ class PreferencesDialog(Adw.PreferencesDialog):
         look.add(self.mode_row)
 
         self.image_row = Adw.ActionRow(title="Image")
-        self._update_image_subtitle()
         choose = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
         choose.connect("clicked", self._on_choose_image)
-        reset = Gtk.Button(icon_name="edit-undo-symbolic", valign=Gtk.Align.CENTER,
-                           tooltip_text="Use default image")
+        self.remove_image_btn = reset = Gtk.Button(
+            icon_name="edit-delete-symbolic", valign=Gtk.Align.CENTER,
+            tooltip_text="Don't use an image")
         reset.add_css_class("flat")
         reset.connect("clicked", self._on_reset_image)
         self.image_row.add_suffix(choose)
         self.image_row.add_suffix(reset)
+        self._update_image_subtitle()
         look.add(self.image_row)
 
         self.date_row = Adw.SwitchRow(title="Show date and time", active=config.show_date)
@@ -439,8 +440,9 @@ class PreferencesDialog(Adw.PreferencesDialog):
 
     def _update_image_subtitle(self):
         self.image_row.set_subtitle(
-            GLib.markup_escape_text(self.config.image_path or "Default (blue “Signed” seal)"))
+            GLib.markup_escape_text(self.config.image_path or "None, the stamp shows text only"))
         self.image_row.set_sensitive(self.config.appearance != APPEARANCE_TEXT)
+        self.remove_image_btn.set_visible(bool(self.config.image_path))
 
     def _on_mode(self, row, _):
         self.config.appearance = APPEARANCES[row.get_selected()][0]

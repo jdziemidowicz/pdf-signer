@@ -28,7 +28,6 @@ from .config import APPEARANCE_IMAGE, APPEARANCE_IMAGE_TEXT, APPEARANCE_TEXT
 log = logging.getLogger(__name__)
 
 DATA_DIR = Path(__file__).parent / "data"
-DEFAULT_IMAGE = str(DATA_DIR / "stamp.png")
 _SYSTEM_FONTS = [
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
@@ -175,11 +174,16 @@ def _rotating_style(style, rotation: int):
     return rotated
 
 
+def effective_appearance(appearance: str, image_path: str) -> str:
+    """Without an image configured, the stamp shows only text."""
+    return appearance if image_path else APPEARANCE_TEXT
+
+
 def build_stamp_style(req: SignRequest, box_w: float, box_h: float, n_lines: int):
     """Build the appearance for a box of display size box_w x box_h points."""
     margin = 2
-    image_path = req.image_path or DEFAULT_IMAGE
-    mode = req.appearance
+    image_path = req.image_path
+    mode = effective_appearance(req.appearance, image_path)
 
     def image():
         img = Image.open(image_path)

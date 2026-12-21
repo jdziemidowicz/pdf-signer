@@ -24,7 +24,7 @@ general PDF editing features.
 | `pdfsigner/opensc_fix.py` | Workaround for OpenSC's CardOS 5.3 PIN directory bug (see below) |
 | `pdfsigner/verify.py` | Validates existing signatures; optional EU Trusted List, qualification and OCSP/CRL checks |
 | `pdfsigner/config.py` | `Config` dataclass stored as JSON in `~/.config/pdf-signer/config.json` |
-| `pdfsigner/data/` | Default stamp image and app icon |
+| `pdfsigner/data/` | App icon |
 | `install.sh`, `run.sh`, `pdf-signer.desktop` | Per-user install, development launcher, desktop entry |
 
 ## Environment

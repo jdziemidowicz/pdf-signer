@@ -2,13 +2,13 @@
 
 A small native Linux (GTK 4 / libadwaita) app that does one thing: put a
 digital signature on a PDF using a certificate stored on a **USB token or
-smart card**, with a visible stamp (image + signer name + date) on the page,
+smart card**, with a visible stamp (signer name, date and your image) on the page,
 much like "Sign with certificate" in Adobe Acrobat Reader.
 
 - PAdES signatures (`ETSI.CAdES.detached`, SHA-256), valid in Acrobat/Reader.
 - Keys stay on the token. Signing goes through the token's PKCS#11 driver.
-- Visible signature: image and text, image only, or text only. Uses your own
-  PNG/JPEG or the built-in seal. Names with diacritics (ą, ł, ż…) work.
+- Visible signature: image and text, image only, or text only, with your own
+  PNG/JPEG image (without one, the stamp shows text only). Names with diacritics (ą, ł, ż…) work.
 - Existing signatures are preserved (incremental update), so a document can be
   signed by several people.
 - Optional RFC 3161 timestamp server.
