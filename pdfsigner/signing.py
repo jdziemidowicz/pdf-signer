@@ -280,6 +280,12 @@ def sign(req: SignRequest) -> list[str]:
     if writer.prev.encrypted:
         raise RuntimeError("Encrypted PDF files are not supported")
 
+    # Check before logging in, so an expired certificate costs no PIN attempt.
+    # A locked token's certificate is only known after login; resolve_locked()
+    # skips expired ones.
+    problem = entry.validity_problem()
+    if problem:
+        raise RuntimeError(problem)
     session = tok.open_signing_session(entry, req.pin)
     try:
         if entry.locked:

@@ -153,9 +153,16 @@ class SignDialog(Adw.Dialog):
         threading.Thread(target=work, daemon=True).start()
 
     def _scan_done(self, entries, errors, modules):
+        # Expired (or not yet valid) certificates can't sign: don't offer them.
+        hidden = sum(1 for e in entries if e.expired)
+        entries = [e for e in entries if not e.expired]
         self.entries = entries
+        self.selected = None
         if not entries:
-            if not modules:
+            if hidden:
+                msg = (f"Only expired certificates were found ({hidden}). Plug in a "
+                       "token with a valid certificate and press refresh.")
+            elif not modules:
                 msg = ("No PKCS#11 driver found. Install your token's driver "
                        "(e.g. the “opensc” package or the vendor's software), "
                        "or add its .so module in Preferences.")
@@ -197,11 +204,7 @@ class SignDialog(Adw.Dialog):
             check.connect("toggled", self._on_cert_toggled, e)
             row.add_prefix(check)
             row.set_activatable_widget(check)
-            if e.expired:
-                tag = Gtk.Label(label="Expired", valign=Gtk.Align.CENTER)
-                tag.add_css_class("error")
-                row.add_suffix(tag)
-            elif e.non_repudiation:
+            if e.non_repudiation:
                 tag = Gtk.Label(label="Signing", valign=Gtk.Align.CENTER,
                                 tooltip_text="Certificate intended for electronic signatures "
                                              "(non-repudiation)")
@@ -210,6 +213,12 @@ class SignDialog(Adw.Dialog):
             rows.append(row)
             if e.key() == last:
                 preselect = check
+        if hidden:
+            note = Adw.ActionRow(
+                subtitle=(f"{hidden} expired certificate{'s' if hidden > 1 else ''} "
+                          "not shown"))
+            note.add_css_class("dim-label")
+            rows.append(note)
         self._set_cert_rows(rows)
         (preselect or group).set_active(True)
         self.pin_row.grab_focus()

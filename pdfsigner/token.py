@@ -179,6 +179,19 @@ class CertEntry:
         now = datetime.now(timezone.utc)
         return not (self.cert.not_valid_before <= now <= self.cert.not_valid_after)
 
+    def validity_problem(self) -> str | None:
+        """Why the certificate can't be used to sign now, or None."""
+        if not self.cert:
+            return None
+        now = datetime.now(timezone.utc)
+        if now < self.cert.not_valid_before:
+            return (f"The certificate is not valid until "
+                    f"{self.cert.not_valid_before:%Y-%m-%d}. Use a valid certificate.")
+        if now > self.cert.not_valid_after:
+            return (f"The certificate expired on {self.cert.not_valid_after:%Y-%m-%d}. "
+                    "Use a valid certificate.")
+        return None
+
     @property
     def non_repudiation(self) -> bool:
         if not self.cert:
@@ -364,7 +377,11 @@ def resolve_locked(session, entry: CertEntry) -> CertEntry:
     found = _entries_from_certs(base, _read_certs(session))
     if not found:
         raise RuntimeError("No certificate found on the token")
-    found.sort(key=lambda e: (e.expired, not e.non_repudiation))
+    found = [e for e in found if not e.expired]
+    if not found:
+        raise RuntimeError("All certificates on the token have expired. "
+                           "Use a token with a valid certificate.")
+    found.sort(key=lambda e: not e.non_repudiation)
     return found[0]
 
 
