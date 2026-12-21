@@ -213,6 +213,13 @@ def build_stamp_style(req: SignRequest, box_w: float, box_h: float, n_lines: int
         font_size=font_size,
         leading=int(round(font_size * 1.2)) or None,
         border_width=0,
+        # pyHanko's default puts 10 pt around the text, and the result is then
+        # shrunk into the box: the text came out much smaller than previewed.
+        box_layout_rule=layout.SimpleBoxLayoutRule(
+            x_align=layout.AxisAlignment.ALIGN_MIN,
+            y_align=layout.AxisAlignment.ALIGN_MID,
+            margins=layout.Margins.uniform(0),
+        ),
     )
 
     if mode == APPEARANCE_TEXT:

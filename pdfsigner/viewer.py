@@ -21,6 +21,8 @@ HANDLE = 12  # px, resize handle size
 PAD = 16  # px around the pages
 GAP = 16  # px between pages
 TEXTURE_CACHE = 12  # rendered pages kept
+# the stamp font (signing.font_path) and its fallbacks
+PREVIEW_FONT = "DejaVu Sans, Noto Sans, Liberation Sans, Sans"
 MIN_W, MIN_H = 30.0, 15.0  # points
 DEFAULT_BOX = (160.0, 40.0)  # points; later clicks reuse the last box size
 
@@ -442,23 +444,37 @@ class PageView(Gtk.Widget):
             text_x = ix + iw + 4 * z
 
         if self.show_text:
-            layout = self.create_pango_layout("\n".join(self.preview_lines))
+            # Same sizing as signing.build_stamp_style: whole points, leading
+            # 1.2 x the size, everything shrunk together to fit the width.
             n = len(self.preview_lines)
-            size = max(4.0, min(14.0, (h / z - 4) / (n * 1.25))) * z
-            fd = Pango.FontDescription.from_string("Sans")
-            fd.set_absolute_size(size * Pango.SCALE)
-            layout.set_font_description(fd)
-            # shrink to fit the width, as the real stamp does
+            size_pt = max(4, min(14, int((h / z - 4) / (n * 1.25))))
+            lead_pt = round(size_pt * 1.2) or size_pt
+            fd = Pango.FontDescription.from_string(PREVIEW_FONT)
+
+            def layouts(px):
+                fd.set_absolute_size(px * Pango.SCALE)
+                out = []
+                for line in self.preview_lines:
+                    lay = self.create_pango_layout(line)
+                    lay.set_font_description(fd)
+                    out.append(lay)
+                return out
+
+            lines = layouts(size_pt * z)
             avail_w = max(1.0, x + w - text_x - pad)
-            lw, lh = layout.get_pixel_size()
-            if lw > avail_w:
-                fd.set_absolute_size(size * avail_w / lw * Pango.SCALE)
-                layout.set_font_description(fd)
-                lw, lh = layout.get_pixel_size()
+            widest = max(lay.get_pixel_size()[0] for lay in lines)
+            k = min(1.0, avail_w / widest) if widest else 1.0
+            if k < 1.0:
+                lines = layouts(size_pt * z * k)
+            lead = lead_pt * z * k
+            top = y + max(0.0, (h - n * lead) / 2)
             snapshot.save()
             snapshot.push_clip(r)
-            snapshot.translate(_point(text_x, y + max(0, (h - lh) / 2)))
-            snapshot.append_layout(layout, _rgba("#1c1c1c"))
+            for i, lay in enumerate(lines):
+                snapshot.save()
+                snapshot.translate(_point(text_x, top + i * lead))
+                snapshot.append_layout(lay, _rgba("#1c1c1c"))
+                snapshot.restore()
             snapshot.pop()
             snapshot.restore()
 
