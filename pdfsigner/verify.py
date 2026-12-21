@@ -119,6 +119,7 @@ class SignatureInfo:
     trust: str = ""
     qualification: str = ""
     revocation: str = ""
+    ltv: str = ""
     timestamp: str = ""
     md_algorithm: str = ""
     cert: CertDetails | None = None
@@ -243,6 +244,171 @@ def _territories_for(sigs) -> set[str]:
         except Exception:
             pass
     return terr
+
+
+# ----- long-term validation (LTV) ------------------------------------------------
+
+class AnyTrustManager:
+    """Trusts what any of the wrapped trust managers trusts (EU Trusted List
+    and the system root store together)."""
+
+    def __init__(self, managers):
+        self.managers = managers
+
+    def is_root(self, cert) -> bool:
+        from pyhanko_certvalidator.authority import AuthorityWithCert
+        return self.as_trust_anchor(AuthorityWithCert(cert)) is not None
+
+    def as_trust_anchor(self, authority):
+        for m in self.managers:
+            anchor = m.as_trust_anchor(authority)
+            if anchor is not None:
+                return anchor
+        return None
+
+    def find_potential_issuers(self, cert):
+        for m in self.managers:
+            yield from m.find_potential_issuers(cert)
+
+
+def ltv_context_factory(certs):
+    """Return a function that makes fresh ValidationContexts for collecting
+    long-term validation data about `certs` (and their timestamps).
+
+    They trust the EU Trusted List (for the EU countries of the issuers) and
+    the system roots, fetch missing certificates and revocation data, and fail
+    when revocation data that should exist can't be obtained. A new context
+    is needed per operation: each run closes its network sessions."""
+    from pyhanko_certvalidator.registry import SimpleTrustManager, TrustManager
+
+    terr = {c for c in (_country(x.issuer) for x in certs if x is not None)
+            if c in EU_TERRITORIES}
+    registry = None
+    if terr:
+        try:
+            registry, errs = load_trusted_list(terr)
+            for e in errs:
+                log.info("trusted list: %s", e)
+        except Exception as e:
+            log.info("EU trusted list unavailable: %r", e)
+    roots = system_roots()
+
+    class _Any(AnyTrustManager, TrustManager):
+        pass
+
+    def make() -> ValidationContext:
+        managers = []
+        if registry is not None:
+            from pyhanko.sign.validation.qualified.tsp import TSPTrustManager
+            managers.append(TSPTrustManager(registry))
+        managers.append(SimpleTrustManager.build(trust_roots=roots))
+        return ValidationContext(trust_manager=_Any(managers), other_certs=roots,
+                                 allow_fetching=True, revocation_mode="hard-fail")
+    return make
+
+
+def signing_key_usage(cert: x509.Certificate) -> set[str]:
+    ku = cert.key_usage_value
+    names = set(ku.native) if ku else set()
+    return {"non_repudiation"} if "non_repudiation" in names else {"digital_signature"}
+
+
+class _TSAProblem(Exception):
+    pass
+
+
+def check_ltv(make_context, cert: x509.Certificate, chain=(), timestamper=None) -> str | None:
+    """Validate `cert` (and the timestamp server's certificate) online the way
+    LTV embedding will. Returns None if it works, otherwise a short explanation."""
+    from pyhanko_certvalidator import CertificateValidator
+    from pyhanko_certvalidator.errors import PathBuildingError
+
+    vc = make_context()
+
+    async def run():
+        try:
+            v = CertificateValidator(cert, intermediate_certs=list(chain),
+                                     validation_context=vc)
+            await v.async_validate_usage(signing_key_usage(cert))
+            if timestamper is not None:
+                try:
+                    async for _ in timestamper.validation_paths(vc):
+                        pass
+                except Exception as e:
+                    raise _TSAProblem(str(e) or type(e).__name__) from e
+        finally:
+            await vc.aclose()
+
+    try:
+        asyncio.run(run())
+    except _TSAProblem as e:
+        return f"the timestamp server's certificate couldn't be validated ({e})"
+    except PathBuildingError:
+        return ("the certificate isn't issued by a trusted CA (EU Trusted List or "
+                "this computer's root certificates)")
+    except Exception as e:
+        msg = str(e) or type(e).__name__
+        if "self-signed" in msg:
+            return "the certificate is self-signed and not issued by a trusted CA"
+        return msg
+    return None
+
+
+def has_ltv_data(reader) -> bool:
+    """True if the document's security store (DSS) holds revocation data."""
+    try:
+        dss = reader.root.get("/DSS")
+        if dss is None:
+            return False
+        dss = dss.get_object()
+        return bool(dss.get("/OCSPs") or dss.get("/CRLs"))
+    except Exception:
+        return False
+
+
+def add_ltv(path: str, output_path: str) -> list[str]:
+    """Add long-term validation data (certificates, OCSP responses, CRLs) for
+    every signature in `path`, writing the result to `output_path`.
+    Returns notes about signatures that couldn't be covered."""
+    from pyhanko.sign.validation import add_validation_info
+
+    with open(path, "rb") as f:
+        data = f.read()
+    reader = PdfFileReader(io.BytesIO(data), strict=False)
+    if reader.encrypted:
+        raise RuntimeError("Encrypted PDF files are not supported")
+    sigs = list(reader.embedded_signatures)
+    if not sigs:
+        raise RuntimeError("This document isn't signed")
+    certs = []
+    for sig in sigs:
+        try:
+            certs.append(sig.signer_cert)
+            certs.extend(sig.other_embedded_certs)
+        except Exception:
+            pass
+    make = ltv_context_factory(certs)
+
+    notes, added = [], 0
+    for i in range(len(sigs)):
+        reader = PdfFileReader(io.BytesIO(data), strict=False)
+        sig = reader.embedded_signatures[i]
+        label = sig.field_name or f"signature {i + 1}"
+        try:
+            out = add_validation_info(sig, make(), output=io.BytesIO())
+            data = out.getvalue()
+            added += 1
+        except Exception as e:
+            log.info("LTV for %s failed: %r", label, e)
+            notes.append(f"{label}: {e}")
+    if not added:
+        raise RuntimeError("No validation data could be added. " + "; ".join(notes))
+
+    tmp = output_path + ".part"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, output_path)
+    return notes
 
 
 # ----- helpers ---------------------------------------------------------------------
@@ -505,6 +671,7 @@ def inspect(path: str, online: bool = False) -> InspectResult:
         else:
             tl_note = "No signer from an EU/EEA country; the EU Trusted List was not needed."
 
+    ltv = has_ltv_data(reader)
     results = []
     for sig in sigs:
         is_ts = sig.sig_object_type == "/DocTimeStamp"
@@ -514,6 +681,11 @@ def inspect(path: str, online: bool = False) -> InspectResult:
         info.reason = str(so.get("/Reason", "") or "")
         info.location = str(so.get("/Location", "") or "")
         info.contact = str(so.get("/ContactInfo", "") or "")
+        info.ltv = ("Included: certificates and revocation data are embedded, so the "
+                    "signature can be checked after the certificate expires."
+                    if ltv else
+                    "Not included: the signature can only be checked while the "
+                    "certificate is valid and its issuer's OCSP/CRL services answer.")
         loc = locations.get(info.field_name)
         if loc:
             info.page, info.rect = loc

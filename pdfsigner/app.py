@@ -273,7 +273,17 @@ class MainWindow(Adw.ApplicationWindow):
     def show_signatures(self):
         if self.doc and self.signature_count:
             SignaturesDialog(self.path, self._show_signature_on_page,
-                             online=self.config.online_checks).present(self)
+                             online=self.config.online_checks,
+                             on_ltv_added=self._ltv_added).present(self)
+
+    def _ltv_added(self, path, notes):
+        self.open_file(path, keep_page=True)
+        if notes:
+            show_error(self, "Validation data added for some signatures",
+                       "These signatures could not be covered:\n\n" + "\n".join(notes))
+        else:
+            self.toasts.add_toast(Adw.Toast(title="Long-term validation data added",
+                                            timeout=5))
 
     def _show_signature_on_page(self, page, rect):
         self.fit_width = False
@@ -355,22 +365,22 @@ class MainWindow(Adw.ApplicationWindow):
             input_path=self.path, output_path=out_path, entry=entry, pin=pin,
             placement=self.view.placement(), appearance=c.appearance,
             image_path=c.image_path, show_date=c.show_date, reason=c.reason,
-            location=c.location, tsa_url=c.tsa_url)
+            location=c.location, tsa_url=c.tsa_url, ltv=c.ltv)
         self.busy = True
         self.stack.set_visible_child_name("busy")
         self._update_ui()
 
         def work():
             try:
-                signing.sign(req)
-                GLib.idle_add(self._sign_done, req, None)
+                notes = signing.sign(req)
+                GLib.idle_add(self._sign_done, req, None, notes)
             except Exception as e:
                 log.exception("signing failed")
-                GLib.idle_add(self._sign_done, req, e)
+                GLib.idle_add(self._sign_done, req, e, [])
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _sign_done(self, req, error):
+    def _sign_done(self, req, error, notes):
         self.busy = False
         if error is not None:
             self._update_ui()
@@ -385,6 +395,10 @@ class MainWindow(Adw.ApplicationWindow):
                           button_label="Show in Folder", timeout=8)
         toast.connect("button-clicked", lambda *_: self._show_in_folder(req.output_path))
         self.toasts.add_toast(toast)
+        if notes:
+            show_error(self, "Signed without long-term validation",
+                       "\n\n".join(notes) + "\n\nThe signature is valid, but viewers such as "
+                       "Acrobat Reader will report that it is not LTV enabled.")
         return False
 
     def _show_in_folder(self, path):

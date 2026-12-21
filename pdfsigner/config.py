@@ -32,6 +32,8 @@ class Config:
     tsa_url: str = ""
     # Verify signatures online: EU Trusted List + OCSP/CRL revocation checks
     online_checks: bool = True
+    # Embed long-term validation data (certificates, OCSP/CRL) when signing
+    ltv: bool = True
     # Last used box size in PDF points, reused for click-to-place
     box_width: float = 180.0
     box_height: float = 60.0

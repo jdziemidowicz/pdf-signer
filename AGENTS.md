@@ -89,6 +89,13 @@ There is no automated test suite. Verify changes by running the code:
   `verify._patch_non_root_anchor_revocation()` fixes this; without it,
   revocation of EU qualified certificates always comes back "could not be
   checked". Re-check whether it is still needed when upgrading pyHanko.
+- **Long-term validation:** `verify.ltv_context_factory()` builds contexts
+  that trust the EU Trusted List *and* the system roots (via
+  `AnyTrustManager`), because the signer and the TSA may be anchored
+  differently. Use a fresh context per operation: pyHanko closes a context's
+  HTTP sessions when its `asyncio.run` ends. `signing.sign()` calls
+  `verify.check_ltv()` before embedding, so an untrusted certificate or a
+  network problem gives a signature without LTV plus a note, not a failure.
 - **Qualification:** pyHanko only assesses qualification in its AdES
   validation flow, so `verify.py` calls `QualificationAssessor` on the
   validation path itself.

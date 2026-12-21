@@ -307,14 +307,23 @@ class PreferencesDialog(Adw.PreferencesDialog):
         look.add(self.date_row)
 
         ts = Adw.PreferencesGroup(
-            title="Timestamp",
+            title="Timestamp and long-term validation",
             description="Optional RFC 3161 timestamp server. A trusted timestamp proves "
-                        "when the document was signed (e.g. http://time.certum.pl).")
+                        "when the document was signed (e.g. http://time.certum.pl). With "
+                        "LTV on, it also adds an archival timestamp (PAdES B-LTA).")
         page.add(ts)
         self.tsa_row = Adw.EntryRow(title="Timestamp server URL", text=config.tsa_url,
                                     show_apply_button=True)
         self.tsa_row.connect("apply", self._on_tsa)
         ts.add(self.tsa_row)
+        self.ltv_row = Adw.SwitchRow(
+            title="Long-term validation (LTV)",
+            subtitle="Embed the CA certificates and OCSP/CRL responses, so the signature "
+                     "stays verifiable after the certificate expires. Contacts the "
+                     "certificate issuer's servers when signing.",
+            active=config.ltv)
+        self.ltv_row.connect("notify::active", self._on_ltv)
+        ts.add(self.ltv_row)
 
         ver = Adw.PreferencesGroup(title="Verification",
                                    description="How existing signatures are checked")
@@ -360,6 +369,10 @@ class PreferencesDialog(Adw.PreferencesDialog):
 
     def _on_date(self, row, _):
         self.config.show_date = row.get_active()
+        self._changed()
+
+    def _on_ltv(self, row, _):
+        self.config.ltv = row.get_active()
         self._changed()
 
     def _on_online(self, row, _):
@@ -477,9 +490,12 @@ class SignaturesDialog(Adw.Dialog):
 
     on_show(page, rect) is called for “Show on page”."""
 
-    def __init__(self, path: str, on_show, online: bool = False):
+    def __init__(self, path: str, on_show, online: bool = False, on_ltv_added=None):
         super().__init__(title="Signatures", content_width=640, content_height=720)
         self.on_show = on_show
+        self.path = path
+        self.online = online
+        self.on_ltv_added = on_ltv_added
         view = Adw.ToolbarView()
         view.add_top_bar(Adw.HeaderBar())
         self.stack = Gtk.Stack()
@@ -533,9 +549,53 @@ class SignaturesDialog(Adw.Dialog):
             text = ("Checked offline: certificate revocation (OCSP/CRL) is not checked, and "
                     "trust is based on this computer's root certificates. Turn on online "
                     "verification in Preferences to use the EU Trusted List.")
+        if (self.online and self.on_ltv_added is not None
+                and any(x.ltv.startswith("Not") for x in sigs if x.verdict != "error")):
+            self.page.add(self._ltv_group())
         note = Adw.PreferencesGroup(description=GLib.markup_escape_text(text))
         self.page.add(note)
         self.stack.set_visible_child_name("list")
+        return False
+
+    def _ltv_group(self) -> Adw.PreferencesGroup:
+        g = Adw.PreferencesGroup(
+            title="Long-term validation",
+            description="Without embedded validation data, Acrobat Reader reports these "
+                        "signatures as “not LTV enabled”. Adding it downloads the "
+                        "certificates and OCSP/CRL responses and saves them into this file "
+                        "as an update; the signatures stay valid.")
+        self.ltv_button = Gtk.Button(label="Add Long-Term Validation Data",
+                                     halign=Gtk.Align.CENTER, margin_top=6)
+        self.ltv_button.add_css_class("pill")
+        self.ltv_button.add_css_class("suggested-action")
+        self.ltv_button.connect("clicked", self._on_add_ltv)
+        g.add(self.ltv_button)
+        return g
+
+    def _on_add_ltv(self, button):
+        button.set_sensitive(False)
+        button.set_child(Adw.ButtonContent(label="Adding validation data…",
+                                           icon_name="content-loading-symbolic"))
+        path = self.path
+
+        def work():
+            from . import verify
+            try:
+                notes, err = verify.add_ltv(path, path), None
+            except Exception as e:
+                notes, err = [], e
+            GLib.idle_add(self._ltv_done, notes, err)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ltv_done(self, notes, err):
+        if err is not None:
+            self.ltv_button.set_label("Add Long-Term Validation Data")
+            self.ltv_button.set_sensitive(True)
+            show_error(self, "Could not add validation data", str(err))
+            return False
+        self.close()
+        self.on_ltv_added(self.path, notes)
         return False
 
     def _group(self, n: int, s) -> Adw.PreferencesGroup:
@@ -577,6 +637,8 @@ class SignaturesDialog(Adw.Dialog):
             g.add(_prop_row("Qualification (eIDAS)", s.qualification, 4))
         if s.revocation:
             g.add(_prop_row("Revocation", s.revocation, 4))
+        if s.ltv and s.verdict != "error":
+            g.add(_prop_row("Long-term validation", s.ltv, 3))
         if s.timestamp and s.kind == "signature":
             g.add(_prop_row("Timestamp", s.timestamp, 2))
         if s.error:

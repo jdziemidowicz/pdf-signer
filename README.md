@@ -12,6 +12,10 @@ much like "Sign with certificate" in Adobe Acrobat Reader.
 - Existing signatures are preserved (incremental update), so a document can be
   signed by several people.
 - Optional RFC 3161 timestamp server.
+- Long-term validation (LTV, on by default): CA certificates and OCSP/CRL
+  responses are embedded when signing (PAdES B-LT; B-LTA with a timestamp
+  server), so Acrobat Reader reports the signature as LTV enabled. Documents
+  that are already signed can get the same data from the Signatures dialog.
 - Supports PIN pad readers (protected authentication path).
 - Shows details of existing signatures (menu → Signatures…): integrity, changes
   after signing, signer certificate. With online verification (on by default,
@@ -69,7 +73,7 @@ Run with `PDF_SIGNER_LOG=info pdf-signer` to see driver errors.
 ## Limitations
 
 - Encrypted or password-protected PDFs are not supported.
-- No long-term validation data (PAdES-LTA) is embedded.
+- The archival timestamp chain (B-LTA) isn't renewed automatically.
 - Signature checking covers the signature as made (PAdES-B); signed
   revocation data embedded in a document (PAdES-LT/LTA) isn't used, the
   current status is fetched online instead.

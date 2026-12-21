@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import logging
 import io
 import os
 from dataclasses import dataclass
@@ -23,6 +24,8 @@ from pyhanko.stamp import StaticStampStyle, TextStampStyle
 
 from . import token as tok
 from .config import APPEARANCE_IMAGE, APPEARANCE_IMAGE_TEXT, APPEARANCE_TEXT
+
+log = logging.getLogger(__name__)
 
 DATA_DIR = Path(__file__).parent / "data"
 DEFAULT_IMAGE = str(DATA_DIR / "stamp.png")
@@ -88,6 +91,7 @@ class SignRequest:
     reason: str = ""
     location: str = ""
     tsa_url: str = ""
+    ltv: bool = True  # embed long-term validation data (needs network)
 
 
 def _esc(s: str) -> str:
@@ -231,8 +235,11 @@ def _unique_field_name(reader: PdfFileReader) -> str:
     return f"Signature{n}"
 
 
-def sign(req: SignRequest) -> None:
-    """Sign req.input_path into req.output_path. Raises on failure."""
+def sign(req: SignRequest) -> list[str]:
+    """Sign req.input_path into req.output_path. Raises on failure.
+
+    Returns notes for the user (e.g. why LTV data couldn't be embedded)."""
+    notes: list[str] = []
     entry = req.entry
     pl = req.placement
 
@@ -284,6 +291,25 @@ def sign(req: SignRequest) -> None:
             from pyhanko.sign.timestamps.requests_client import HTTPTimeStamper
             timestamper = HTTPTimeStamper(req.tsa_url, timeout=15)
 
+        if req.ltv:
+            # Check first, so a certificate that can't be validated (or a network
+            # problem) means "sign without LTV" rather than a failed signature.
+            from . import verify
+            make_context = verify.ltv_context_factory([entry.cert, *entry.chain])
+            problem = verify.check_ltv(make_context, entry.cert, entry.chain, timestamper)
+            if problem is None:
+                meta = dataclasses.replace(
+                    meta,
+                    embed_validation_info=True,
+                    validation_context=make_context(),
+                    signer_key_usage=verify.signing_key_usage(entry.cert),
+                    use_pades_lta=timestamper is not None,
+                    timestamp_field_name=f"{field_name}ArchiveTimestamp",
+                )
+            else:
+                log.info("signing without LTV: %s", problem)
+                notes.append("Signed without long-term validation data: " + problem + ".")
+
         box = (min(pl.x1, pl.x2), min(pl.y1, pl.y2), max(pl.x1, pl.x2), max(pl.y1, pl.y2))
         pdf_signer = signers.PdfSigner(
             meta,
@@ -305,3 +331,4 @@ def sign(req: SignRequest) -> None:
     with open(tmp, "wb") as f:
         f.write(out.getvalue())
     os.replace(tmp, req.output_path)
+    return notes
