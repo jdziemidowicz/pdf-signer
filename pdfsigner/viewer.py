@@ -22,6 +22,7 @@ PAD = 16  # px around the pages
 GAP = 16  # px between pages
 TEXTURE_CACHE = 12  # rendered pages kept
 MIN_W, MIN_H = 30.0, 15.0  # points
+DEFAULT_BOX = (160.0, 40.0)  # points; later clicks reuse the last box size
 
 
 def _rgba(spec: str) -> Gdk.RGBA:
@@ -76,7 +77,7 @@ class PageView(Gtk.Widget):
         self._layout_dirty = False
         self.selection: list[float] | None = None  # [x, y, w, h] in points
         self.selection_page = -1
-        self.default_size = (180.0, 60.0)
+        self.default_size = DEFAULT_BOX  # a click places a box this size
         self.stamp_texture: Gdk.Texture | None = None
         self.show_image = True
         self.show_text = True

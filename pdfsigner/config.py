@@ -35,8 +35,6 @@ class Config:
     # Save the PIN in the desktop keyring after signing (last choice in the dialog)
     remember_pin: bool = False
     # Last used box size in PDF points, reused for click-to-place
-    box_width: float = 180.0
-    box_height: float = 60.0
 
     @classmethod
     def load(cls) -> "Config":

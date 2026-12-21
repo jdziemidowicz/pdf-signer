@@ -225,7 +225,6 @@ class MainWindow(Adw.ApplicationWindow):
             lines.append("Date: " + GLib.DateTime.new_now_local().format("%Y-%m-%d %H:%M"))
         self.view.set_stamp_preview(c.image_path, mode != APPEARANCE_TEXT,
                                     mode != APPEARANCE_IMAGE, lines)
-        self.view.default_size = (c.box_width, c.box_height)
 
     def _signer_preview_name(self):
         return getattr(self, "_last_signer", None) or "Your Name"
@@ -343,7 +342,6 @@ class MainWindow(Adw.ApplicationWindow):
     def _on_selection_changed(self, *_):
         if self.view.selection:
             _, _, w, h = self.view.selection
-            self.config.box_width, self.config.box_height = round(w, 1), round(h, 1)
             self.view.default_size = (w, h)
         self._update_ui()
 
