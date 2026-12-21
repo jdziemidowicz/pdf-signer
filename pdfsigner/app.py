@@ -16,8 +16,9 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
 from . import APP_ID, APP_NAME, VERSION
 from . import pinstore, signing
+from . import token as tok
 from .config import APPEARANCE_IMAGE, APPEARANCE_TEXT, Config
-from .dialogs import PreferencesDialog, SignaturesDialog, SignDialog, _filter, _filters, friendly_error, show_error
+from .dialogs import PreferencesDialog, SignaturesDialog, SignDialog, TokenScanner, _filter, _filters, friendly_error, show_error
 from .viewer import PageView
 
 log = logging.getLogger(__name__)
@@ -35,6 +36,8 @@ class MainWindow(Adw.ApplicationWindow):
         self.doc: pymupdf.Document | None = None
         self.fit_width = True
         self.busy = False
+        # Certificates are read while the user reads the document
+        self.scanner = TokenScanner(self.config)
 
         # header
         header = Adw.HeaderBar()
@@ -267,6 +270,8 @@ class MainWindow(Adw.ApplicationWindow):
         self.fit_width = True
         GLib.idle_add(self.zoom_fit)
         self._show_existing_signatures(path)
+        if not keep_page:  # (keep_page: reopened after signing, tokens unchanged)
+            self.scanner.start()
         self._update_ui()
         self.scroller.get_vadjustment().set_value(0)
 
@@ -356,7 +361,7 @@ class MainWindow(Adw.ApplicationWindow):
     def start_sign(self):
         if not self.doc or not self.view.has_selection() or self.busy:
             return
-        SignDialog(self.config, self.path, self._do_sign).present(self)
+        SignDialog(self.config, self.path, self._do_sign, self.scanner).present(self)
 
     def _do_sign(self, entry, pin, out_path, remember=False, pin_saved=False):
         # (out_path may equal the input: the input is read fully before writing)
@@ -372,7 +377,8 @@ class MainWindow(Adw.ApplicationWindow):
 
         def work():
             try:
-                notes = signing.sign(req)
+                with tok.token_lock:  # not while a background scan runs
+                    notes = signing.sign(req)
                 GLib.idle_add(self._sign_done, req, None, notes, remember, pin_saved)
             except Exception as e:
                 log.exception("signing failed")

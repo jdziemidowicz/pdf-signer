@@ -326,14 +326,15 @@ def _scan_lib(lib, path: str) -> tuple[list[CertEntry], list[str]]:
 
 
 
-# Two scans reading the same module at once can corrupt memory in the
+# Two threads using the same module at once can corrupt memory in the
 # PKCS#11 module (seen with SoftHSM: segfaults, "unaligned tcache chunk").
-_scan_lock = threading.Lock()
+# Scans take this lock; the signing worker holds it while signing.
+token_lock = threading.RLock()
 
 
 def scan_all(modules: list[str]) -> tuple[list[CertEntry], list[str]]:
     """Scan all modules. Returns (entries, error messages)."""
-    with _scan_lock:
+    with token_lock:
         return _scan_all(modules)
 
 

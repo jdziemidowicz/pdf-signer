@@ -63,15 +63,75 @@ def friendly_error(exc: BaseException) -> str:
     return text
 
 
+class TokenScanner:
+    """Scans tokens in the background and keeps the last result, so the sign
+    dialog can show the certificates at once. Callbacks run on the UI thread
+    with (entries, errors, modules)."""
+
+    def __init__(self, config: Config):
+        self.config = config
+        self.result: tuple | None = None
+        self._result_for: list[str] = []  # custom modules the result was scanned with
+        self.running = False
+        self._waiters: list = []
+
+    def start(self):
+        """Rescan in the background, unless a scan is already running."""
+        if self.running:
+            return
+        self.running = True
+        custom = list(self.config.custom_modules)
+
+        def work():
+            modules: list[str] = []
+            try:
+                modules = tok.detect_modules(custom)
+                entries, errors = tok.scan_all(modules)
+            except Exception as e:  # pragma: no cover - defensive
+                entries, errors = [], [repr(e)]
+            GLib.idle_add(self._done, entries, errors, modules, custom)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _done(self, entries, errors, modules, custom):
+        self.running = False
+        self.result, self._result_for = (entries, errors, modules), custom
+        waiters, self._waiters = self._waiters, []
+        if waiters and custom != self.config.custom_modules:
+            # Drivers were changed in Preferences during the scan
+            self._waiters = waiters
+            self.start()
+            return False
+        for cb in waiters:
+            cb(*self.result)
+        return False
+
+    def get(self, callback, fresh=False):
+        """Call back with the last result, or after a scan. A result without
+        certificates is not reused: the user has probably just plugged in a
+        token."""
+        if (not fresh and not self.running and self.result and self.result[0]
+                and self._result_for == self.config.custom_modules):
+            GLib.idle_add(callback, *self.result)  # after the dialog is shown
+            return
+        self._waiters.append(callback)
+        self.start()  # no-op while a scan runs: its result is fresh enough
+
+    def cancel(self, callback):
+        if callback in self._waiters:
+            self._waiters.remove(callback)
+
+
 class SignDialog(Adw.Dialog):
     """Pick certificate and enter PIN; Sign asks where to save (the original file
     name is the default). Calls on_sign(entry, pin, out_path, remember, pin_saved):
     `remember` asks to keep the PIN in the keyring after a successful signing
     (False: forget it), `pin_saved` says the PIN came from the keyring."""
 
-    def __init__(self, config: Config, input_path: str, on_sign):
+    def __init__(self, config: Config, input_path: str, on_sign, scanner: TokenScanner):
         super().__init__(title="Sign Document", content_width=560)
         self.config = config
+        self.scanner = scanner
         self.on_sign = on_sign
         self.entries: list[tok.CertEntry] = []
         self.selected: tok.CertEntry | None = None
@@ -101,7 +161,7 @@ class SignDialog(Adw.Dialog):
             icon_name="view-refresh-symbolic", valign=Gtk.Align.CENTER,
             tooltip_text="Rescan tokens")
         refresh.add_css_class("flat")
-        refresh.connect("clicked", lambda *_: self.scan())
+        refresh.connect("clicked", lambda *_: self.scan(fresh=True))
         self.cert_group.set_header_suffix(refresh)
         page.add(self.cert_group)
         self.cert_rows: list[Gtk.Widget] = []
@@ -129,6 +189,7 @@ class SignDialog(Adw.Dialog):
         details.add(self.location_row)
         page.add(details)
 
+        self.connect("closed", lambda *_: self.scanner.cancel(self._scan_done))
         self.scan()
 
     # ----- token scanning --------------------------------------------------
@@ -140,25 +201,16 @@ class SignDialog(Adw.Dialog):
         for r in rows:
             self.cert_group.add(r)
 
-    def scan(self):
+    def scan(self, fresh=False):
         if not self.refresh_btn.get_sensitive():
-            return  # a scan is already running
+            return  # waiting for a scan already
         self.refresh_btn.set_sensitive(False)
         spinner_row = Adw.ActionRow(title="Looking for tokens…")
         spinner_row.add_prefix(Adw.Spinner())
         self._set_cert_rows([spinner_row])
         self.selected = None
         self._update_sensitive()
-        modules = tok.detect_modules(self.config.custom_modules)
-
-        def work():
-            try:
-                entries, errors = tok.scan_all(modules)
-            except Exception as e:  # pragma: no cover - defensive
-                entries, errors = [], [repr(e)]
-            GLib.idle_add(self._scan_done, entries, errors, modules)
-
-        threading.Thread(target=work, daemon=True).start()
+        self.scanner.get(self._scan_done, fresh=fresh)
 
     def _scan_done(self, entries, errors, modules):
         self.refresh_btn.set_sensitive(True)

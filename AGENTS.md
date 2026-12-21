@@ -98,10 +98,14 @@ There is no automated test suite. Verify changes by running the code:
   OpenSC shows one card as several slots (one per PIN) with the same serial.
   `token._token_for()` matches label and serial, then prefers the token that
   holds the chosen certificate, and uses the slot id only as a last resort.
-- **One scan at a time:** two threads reading the same PKCS#11 module at once
-  corrupt memory (segfaults, "malloc(): unaligned tcache chunk" with
-  SoftHSM). `token.scan_all()` holds a lock; keep new token access behind it
-  or on the signing worker only.
+- **One token user at a time:** two threads using the same PKCS#11 module
+  at once corrupt memory (segfaults, "malloc(): unaligned tcache chunk" with
+  SoftHSM). `token.scan_all()` takes `token.token_lock`, and the signing
+  worker holds it while signing; keep new token access behind it.
+- **Background scan:** `dialogs.TokenScanner` (one per window) starts a
+  scan when a document is opened and keeps the result, so the sign dialog
+  shows certificates at once. Refresh in the dialog rescans; an empty result
+  or changed custom drivers also trigger a rescan.
 - **Rotated pages:** placements are made in displayed coordinates and
   converted with the page's derotation and transformation matrices. The stamp
   is wrapped in a rotation matrix so it reads upright (see `_RotatedStamp` and
