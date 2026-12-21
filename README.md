@@ -28,7 +28,7 @@ much like "Sign with certificate" in Adobe Acrobat Reader.
 ## Install
 
 ```sh
-sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 python3-venv pcscd
+sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-secret-1 python3-venv pcscd
 sudo apt install opensc      # driver for most tokens; or install your vendor's driver
 ./install.sh                 # per-user install into ~/.local, no root needed
 ```
@@ -48,6 +48,13 @@ To run from the source tree without installing, use `./run.sh [file.pdf]`.
    add a reason or location. Press **Sign** and choose where to save; the
    original file name is the default, so you can sign the file in place.
 4. The signed document is reopened so you can check the result.
+
+Turn on **Remember PIN** in the signing dialog to keep the PIN in your
+keyring (GNOME Passwords and Keys). It is saved after a successful signing,
+per token and certificate, and filled in the next time you pick that
+certificate. A PIN the token rejects is removed at once, so a stale PIN
+never uses up your attempts; turn the switch off and sign to forget it.
+The switch is hidden when `gir1.2-secret-1` isn't installed.
 
 Signature appearance, the timestamp server and extra drivers are in
 **Preferences** (Ctrl+,).

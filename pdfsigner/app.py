@@ -15,7 +15,7 @@ import pymupdf
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
 from . import APP_ID, APP_NAME, VERSION
-from . import signing
+from . import pinstore, signing
 from .config import APPEARANCE_IMAGE, APPEARANCE_TEXT, Config
 from .dialogs import PreferencesDialog, SignaturesDialog, SignDialog, _filter, _filters, friendly_error, show_error
 from .viewer import PageView
@@ -358,7 +358,7 @@ class MainWindow(Adw.ApplicationWindow):
             return
         SignDialog(self.config, self.path, self._do_sign).present(self)
 
-    def _do_sign(self, entry, pin, out_path):
+    def _do_sign(self, entry, pin, out_path, remember=False, pin_saved=False):
         # (out_path may equal the input: the input is read fully before writing)
         c = self.config
         req = signing.SignRequest(
@@ -373,19 +373,30 @@ class MainWindow(Adw.ApplicationWindow):
         def work():
             try:
                 notes = signing.sign(req)
-                GLib.idle_add(self._sign_done, req, None, notes)
+                GLib.idle_add(self._sign_done, req, None, notes, remember, pin_saved)
             except Exception as e:
                 log.exception("signing failed")
-                GLib.idle_add(self._sign_done, req, e, [])
+                GLib.idle_add(self._sign_done, req, e, [], remember, pin_saved)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _sign_done(self, req, error, notes):
+    def _sign_done(self, req, error, notes, remember=False, pin_saved=False):
         self.busy = False
         if error is not None:
             self._update_ui()
-            show_error(self, "Signing failed", friendly_error(error))
+            message = friendly_error(error)
+            if type(error).__name__ in _PIN_ERRORS:
+                # Never keep a PIN the token rejected: reusing it would use up
+                # the remaining attempts.
+                pinstore.clear(req.entry)
+                if pin_saved:
+                    message += "\n\nThe PIN saved in your keyring was removed."
+            show_error(self, "Signing failed", message)
             return False
+        if req.pin and remember:
+            pinstore.store(req.entry, req.pin)
+        elif not req.entry.protected_auth:
+            pinstore.clear(req.entry)
         if req.entry.subject_name:
             self._last_signer = req.entry.subject_name
             self.refresh_preview()
@@ -404,6 +415,10 @@ class MainWindow(Adw.ApplicationWindow):
     def _show_in_folder(self, path):
         launcher = Gtk.FileLauncher.new(Gio.File.new_for_path(path))
         launcher.open_containing_folder(self, None, None)
+
+
+# Token errors that mean the PIN is wrong or can't be used any more
+_PIN_ERRORS = {"PinIncorrect", "PinInvalid", "PinLenRange", "PinLocked", "PinExpired"}
 
 
 class SignerApp(Adw.Application):

@@ -11,6 +11,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, GLib, Gtk
 
+from . import pinstore
 from . import token as tok
 from .config import APPEARANCE_IMAGE, APPEARANCE_IMAGE_TEXT, APPEARANCE_TEXT, Config
 
@@ -64,7 +65,9 @@ def friendly_error(exc: BaseException) -> str:
 
 class SignDialog(Adw.Dialog):
     """Pick certificate and enter PIN; Sign asks where to save (the original file
-    name is the default). Calls on_sign(entry, pin, out_path)."""
+    name is the default). Calls on_sign(entry, pin, out_path, remember, pin_saved):
+    `remember` asks to keep the PIN in the keyring after a successful signing
+    (False: forget it), `pin_saved` says the PIN came from the keyring."""
 
     def __init__(self, config: Config, input_path: str, on_sign):
         super().__init__(title="Sign Document", content_width=560)
@@ -74,6 +77,8 @@ class SignDialog(Adw.Dialog):
         self.selected: tok.CertEntry | None = None
         self.input_path = input_path
         self._choosing_output = False
+        self._pin_saved = False  # the PIN field holds the keyring's PIN
+        self._filling_pin = False
 
         view = Adw.ToolbarView()
         header = Adw.HeaderBar(show_end_title_buttons=False, show_start_title_buttons=False)
@@ -105,8 +110,12 @@ class SignDialog(Adw.Dialog):
         auth = Adw.PreferencesGroup()
         self.pin_row = Adw.PasswordEntryRow(title="PIN")
         self.pin_row.connect("entry-activated", self._on_sign_clicked)
-        self.pin_row.connect("changed", lambda *_: self._update_sensitive())
+        self.pin_row.connect("changed", self._on_pin_changed)
         auth.add(self.pin_row)
+        self.remember_row = Adw.SwitchRow(
+            title="Remember PIN", subtitle="Kept in your keyring (Passwords and Keys)",
+            active=config.remember_pin, visible=pinstore.available())
+        auth.add(self.remember_row)
         self.pin_hint = Gtk.Label(xalign=0, wrap=True, visible=False, margin_top=6)
         self.pin_hint.add_css_class("dim-label")
         auth.add(self.pin_hint)
@@ -238,11 +247,37 @@ class SignDialog(Adw.Dialog):
         if not check.get_active():
             return
         self.selected = entry
+        if self._pin_saved:  # don't carry one token's saved PIN over to another
+            self._set_pin("", saved=False)
+        self.remember_row.set_visible(pinstore.available() and not entry.protected_auth)
         if entry.protected_auth:
             self.pin_hint.set_label("This reader has a PIN pad: leave the PIN empty and "
                                     "enter it on the reader when asked.")
             self.pin_hint.set_visible(True)
         else:
+            self.pin_hint.set_visible(False)
+            pinstore.lookup(entry, lambda pin: self._on_saved_pin(entry, pin))
+        self._update_sensitive()
+
+    def _on_saved_pin(self, entry, pin):
+        # Only if the user hasn't moved on or started typing meanwhile
+        if pin and entry is self.selected and not self.pin_row.get_text():
+            self._set_pin(pin, saved=True)
+            self.remember_row.set_active(True)
+            self.pin_hint.set_label("Using the PIN saved in your keyring.")
+            self.pin_hint.set_visible(True)
+
+    def _set_pin(self, text, saved):
+        self._filling_pin = True
+        self.pin_row.set_text(text)
+        self._filling_pin = False
+        self._pin_saved = saved
+        if not saved and not (self.selected and self.selected.protected_auth):
+            self.pin_hint.set_visible(False)
+
+    def _on_pin_changed(self, *_):
+        if not self._filling_pin and self._pin_saved:
+            self._pin_saved = False  # typed over the saved PIN
             self.pin_hint.set_visible(False)
         self._update_sensitive()
 
@@ -289,10 +324,13 @@ class SignDialog(Adw.Dialog):
             self.config.last_module = e.module
             self.config.last_token_serial = e.token_serial
             self.config.last_cert_id = e.cert_id.hex()
+        remember = self.remember_row.get_visible() and self.remember_row.get_active()
+        if self.remember_row.get_visible():
+            self.config.remember_pin = self.remember_row.get_active()
         self.config.save()
         pin = self.pin_row.get_text() or None
         self.close()
-        self.on_sign(e, pin, out)
+        self.on_sign(e, pin, out, remember, self._pin_saved)
 
 
 class PreferencesDialog(Adw.PreferencesDialog):

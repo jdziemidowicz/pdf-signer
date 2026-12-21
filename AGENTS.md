@@ -18,6 +18,7 @@ general PDF editing features.
 | `pdfsigner/app.py` | `SignerApp` (Adw.Application) and `MainWindow`: header bar, banner, page viewer, actions and shortcuts, signing in a worker thread |
 | `pdfsigner/viewer.py` | `PageView`, a custom Gtk.Widget that renders a page with PyMuPDF and handles placing, moving and resizing the signature box |
 | `pdfsigner/dialogs.py` | `SignDialog` (choose certificate, PIN, output), `PreferencesDialog`, `SignaturesDialog` (validation details) |
+| `pdfsigner/pinstore.py` | Optional "Remember PIN": saves PINs in the desktop keyring through libsecret (`gir1.2-secret-1`) |
 | `pdfsigner/signing.py` | Builds the stamp style and signs with pyHanko (`sign(SignRequest)`) |
 | `pdfsigner/token.py` | PKCS#11 module discovery, token and certificate scanning, login, key lookup |
 | `pdfsigner/opensc_fix.py` | Workaround for OpenSC's CardOS 5.3 PIN directory bug (see below) |
@@ -55,6 +56,10 @@ There is no automated test suite. Verify changes by running the code:
 - **Online verification:** needs network access and a document signed with an
   EU qualified certificate. A test signed with a self-signed certificate must
   still end up as "signer identity not verified".
+- **Keyring:** test "Remember PIN" against a throwaway keyring, never the
+  user's: run under `dbus-run-session` with `XDG_DATA_HOME` and
+  `XDG_RUNTIME_DIR` in the scratch area and start
+  `gnome-keyring-daemon --unlock --components=secrets` there.
 - Byte-compile at least: `.venv/bin/python -m py_compile pdfsigner/*.py`.
 
 ## Pitfalls (read before changing the related code)
