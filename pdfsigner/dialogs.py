@@ -129,7 +129,9 @@ class SignDialog(Adw.Dialog):
     (False: forget it), `pin_saved` says the PIN came from the keyring."""
 
     def __init__(self, config: Config, input_path: str, on_sign, scanner: TokenScanner):
-        super().__init__(title="Sign Document", content_width=560)
+        # Grow with the content (spinner, then the certificate list); the
+        # scrolled window below scrolls only when the window is too short.
+        super().__init__(title="Sign Document", follows_content_size=True)
         self.config = config
         self.scanner = scanner
         self.on_sign = on_sign
@@ -151,8 +153,14 @@ class SignDialog(Adw.Dialog):
         header.pack_end(self.sign_btn)
         view.add_top_bar(header)
 
-        page = Adw.PreferencesPage()
-        view.set_content(page)
+        # Not an Adw.PreferencesPage: its scrolled window doesn't report its
+        # content's height, so the dialog would open short and scroll.
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24,
+                       margin_top=24, margin_bottom=24, margin_start=12, margin_end=12)
+        self.scroller = Gtk.ScrolledWindow(
+            hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True,
+            width_request=560, child=page)
+        view.set_content(self.scroller)
         self.set_child(view)
 
         # Certificates
@@ -163,7 +171,7 @@ class SignDialog(Adw.Dialog):
         refresh.add_css_class("flat")
         refresh.connect("clicked", lambda *_: self.scan(fresh=True))
         self.cert_group.set_header_suffix(refresh)
-        page.add(self.cert_group)
+        page.append(self.cert_group)
         self.cert_rows: list[Gtk.Widget] = []
 
         # PIN
@@ -179,7 +187,7 @@ class SignDialog(Adw.Dialog):
         self.pin_hint = Gtk.Label(xalign=0, wrap=True, visible=False, margin_top=6)
         self.pin_hint.add_css_class("dim-label")
         auth.add(self.pin_hint)
-        page.add(auth)
+        page.append(auth)
 
         self.connect("closed", lambda *_: self.scanner.cancel(self._scan_done))
         self.scan()
