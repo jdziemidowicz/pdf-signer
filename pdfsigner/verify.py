@@ -519,6 +519,38 @@ def _qualification_text(q) -> tuple[str, str]:
 _KU = KeyUsageConstraints(key_usage={"non_repudiation", "digital_signature"})
 
 
+def _ts_context(registry, online: bool) -> ValidationContext:
+    """Validation context for timestamp authorities: they are trusted when
+    they are on the EU Trusted List or chain to a system root, whichever
+    trust the signer's certificate came from. `_ts_trust_source` tells which."""
+    from pyhanko_certvalidator.registry import SimpleTrustManager, TrustManager
+
+    class _Any(AnyTrustManager, TrustManager):
+        pass
+
+    managers = []
+    if registry is not None:
+        from pyhanko.sign.validation.qualified.tsp import TSPTrustManager
+        managers.append(TSPTrustManager(registry))
+    managers.append(SimpleTrustManager.build(trust_roots=system_roots()))
+    return ValidationContext(trust_manager=_Any(managers), other_certs=system_roots(),
+                             allow_fetching=online, revocation_mode="soft-fail")
+
+
+def _ts_trust_source(registry, path) -> tuple[bool, str]:
+    """(on the EU Trusted List, readable source) for a trusted timestamp path."""
+    if registry is not None and path is not None:
+        from pyhanko.sign.validation.qualified.tsp import TSPTrustManager
+        try:
+            if TSPTrustManager(registry).as_trust_anchor(path.trust_anchor.authority):
+                return True, "EU Trusted List"
+        except Exception as e:
+            log.info("TSA trusted list lookup failed: %r", e)
+        return False, ("system root store; not on the EU Trusted List, so readers "
+                       "such as Adobe Acrobat may not recognise it")
+    return False, "system root store"
+
+
 def _contexts(registry, online: bool):
     """Candidate (label, signer_vc, ts_vc, uses_tl) setups, in order of preference."""
     setups = []
@@ -528,12 +560,12 @@ def _contexts(registry, online: bool):
         def tl_vc():
             return ValidationContext(trust_manager=TSPTrustManager(registry),
                                      allow_fetching=online, revocation_mode="soft-fail")
-        setups.append(("EU Trusted List", tl_vc(), tl_vc(), True))
+        setups.append(("EU Trusted List", tl_vc(), _ts_context(registry, online), True))
 
     def sys_vc():
         return ValidationContext(trust_roots=system_roots(), allow_fetching=online,
                                  revocation_mode="soft-fail")
-    setups.append(("system root store", sys_vc(), sys_vc(), False))
+    setups.append(("system root store", sys_vc(), _ts_context(registry, online), False))
     return setups
 
 
@@ -557,15 +589,19 @@ def _validate_signature(sig, info: SignatureInfo, registry, online: bool):
             txt += " (timestamp is INVALID)"
         elif not tsv.trusted:
             txt += " (timestamp authority not trusted)"
-        elif uses_tl and tsv.validation_path is not None:
-            try:
-                from pyhanko.sign.validation.qualified.assess import QualificationAssessor
-                q = QualificationAssessor(registry).check_entity_cert_qualified(
-                    tsv.validation_path)
-                if q.status.qualified:
-                    txt += " (qualified timestamp)"
-            except Exception as e:
-                log.info("TSA qualification failed: %r", e)
+        else:
+            on_tl, source = _ts_trust_source(registry, tsv.validation_path)
+            qualified = False
+            if on_tl:
+                try:
+                    from pyhanko.sign.validation.qualified.assess import QualificationAssessor
+                    q = QualificationAssessor(registry).check_entity_cert_qualified(
+                        tsv.validation_path)
+                    qualified = q.status.qualified
+                except Exception as e:
+                    log.info("TSA qualification failed: %r", e)
+            txt += (" (qualified timestamp)" if qualified
+                    else f" (timestamp authority trusted: {source})")
         info.timestamp = txt + "."
     else:
         info.signing_time = status.signer_reported_dt or sig.self_reported_timestamp
@@ -628,10 +664,7 @@ def _fill_verdict(info, status, vc, source, online, q_verdict):
 
 
 def _validate_doc_timestamp(sig, info: SignatureInfo, registry, online: bool):
-    for label, _, tsvc, uses_tl in _contexts(registry, online):
-        status = validate_pdf_timestamp(sig, validation_context=tsvc)
-        if status.trusted or not status.intact or not status.valid:
-            break
+    status = validate_pdf_timestamp(sig, validation_context=_ts_context(registry, online))
     info.signing_time = status.timestamp
     info.time_source = "document timestamp"
     if not (status.intact and status.valid):
@@ -641,7 +674,8 @@ def _validate_doc_timestamp(sig, info: SignatureInfo, registry, online: bool):
     info.integrity = "The timestamp is cryptographically valid and the content is intact."
     ch_v, info.changes = _changes_text(status)
     tr_v = OK if status.trusted else WARNING
-    info.trust = (f"The timestamp authority is trusted ({label})." if status.trusted
+    info.trust = (f"The timestamp authority is trusted "
+                  f"({_ts_trust_source(registry, status.validation_path)[1]})." if status.trusted
                   else "The timestamp authority is not trusted.")
     info.verdict = max((ch_v, tr_v), key=_RANK.index)
     info.headline = "Document timestamp is valid" if info.verdict == OK else \
