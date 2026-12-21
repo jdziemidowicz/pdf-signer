@@ -303,7 +303,7 @@ def sign(req: SignRequest) -> list[str]:
         style = build_stamp_style(req, box_w, box_h, text.count("\n") + 1)
         if isinstance(style, TextStampStyle):
             style = dataclasses.replace(style, stamp_text=text,
-                                        timestamp_format="%Y-%m-%d %H:%M:%S %z")
+                                        timestamp_format="%Y-%m-%d %H:%M")
         if rotation:
             style = _rotating_style(style, rotation)
 

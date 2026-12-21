@@ -222,7 +222,7 @@ class MainWindow(Adw.ApplicationWindow):
         image = c.image_path or signing.DEFAULT_IMAGE
         lines = ["Digitally signed by", self._signer_preview_name()]
         if c.show_date:
-            lines.append("Date: " + GLib.DateTime.new_now_local().format("%Y-%m-%d %H:%M:%S %z"))
+            lines.append("Date: " + GLib.DateTime.new_now_local().format("%Y-%m-%d %H:%M"))
         self.view.set_stamp_preview(image, c.appearance != APPEARANCE_TEXT,
                                     c.appearance != APPEARANCE_IMAGE, lines)
         self.view.default_size = (c.box_width, c.box_height)
