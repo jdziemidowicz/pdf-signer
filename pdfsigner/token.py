@@ -278,6 +278,15 @@ def scan_module(path: str) -> list[CertEntry]:
     return entries
 
 
+def _token_ident(token) -> tuple[str, str]:
+    """(label, serial) as shown to the user and stored in CertEntry."""
+    label = (token.label or "Token").strip()
+    serial = token.serial
+    serial = (serial or b"").decode(errors="replace") if isinstance(serial, bytes) \
+        else str(serial or "")
+    return label, serial.strip()
+
+
 def _scan_lib(lib, path: str) -> tuple[list[CertEntry], list[str]]:
     entries, needs_repair = [], []
     for slot in lib.get_slots(token_present=True):
@@ -288,12 +297,12 @@ def _scan_lib(lib, path: str) -> tuple[list[CertEntry], list[str]]:
             continue
         if not token.flags & TokenFlag.TOKEN_INITIALIZED:
             continue
+        label, serial = _token_ident(token)
         base = dict(
             module=path,
             slot_id=slot.slot_id,
-            token_label=(token.label or "Token").strip(),
-            token_serial=(token.serial or b"").decode(errors="replace").strip()
-            if isinstance(token.serial, bytes) else str(token.serial or "").strip(),
+            token_label=label,
+            token_serial=serial,
             protected_auth=bool(token.flags & TokenFlag.PROTECTED_AUTHENTICATION_PATH),
         )
         try:
@@ -309,7 +318,8 @@ def _scan_lib(lib, path: str) -> tuple[list[CertEntry], list[str]]:
             entries.append(CertEntry(**base))
         if (opensc_fix.is_opensc(path)
                 and not token.flags & TokenFlag.USER_PIN_INITIALIZED
-                and (os.path.realpath(path), base["token_serial"]) not in _repaired):
+                and (os.path.realpath(path), base["token_serial"]) not in _repaired
+                and base["token_serial"] not in needs_repair):
             needs_repair.append(base["token_serial"])
     return entries, needs_repair
 
@@ -358,18 +368,50 @@ def _pin_arg(entry: CertEntry, pin: str | None):
 
 
 def _token_for(lib, entry: CertEntry):
+    """Find the token `entry` came from.
+
+    Match on label and serial, not on the slot id alone: with several readers,
+    slot ids can move to another card after re-plugging, and a PIN sent to
+    the wrong card counts as a failed attempt there. Label and serial both
+    count because OpenSC shows one card as several slots (one per PIN) with
+    the same serial. They aren't always enough: some cards of one kind share
+    both (EuroCert CardOS cards have serial "31"). Then the token holding the
+    certificate wins, and the slot id only decides if that can't be seen
+    without a login."""
+    matches = []
     for slot in lib.get_slots(token_present=True):
-        if slot.slot_id == entry.slot_id:
-            return slot.get_token()
-    # Slot ids can change after re-plugging: fall back to serial / label
-    for slot in lib.get_slots(token_present=True):
-        tok = slot.get_token()
-        serial = tok.serial.decode(errors="replace").strip() if isinstance(tok.serial, bytes) else str(tok.serial)
-        if entry.token_serial and serial == entry.token_serial:
-            return tok
-        if not entry.token_serial and (tok.label or "").strip() == entry.token_label:
-            return tok
+        try:
+            tok = slot.get_token()
+        except pkcs11.PKCS11Error as e:
+            log.info("slot %s: cannot read token: %r", slot.slot_id, e)
+            continue
+        if _token_ident(tok) == (entry.token_label, entry.token_serial):
+            matches.append((slot.slot_id, tok))
+    if len(matches) > 1 and entry.cert is not None:
+        holding = [m for m in matches if _holds_cert(m[1], entry.cert)]
+        if holding:
+            matches = holding
+    if len(matches) > 1:
+        same_slot = [m for m in matches if m[0] == entry.slot_id]
+        if same_slot:
+            matches = same_slot
+    if len(matches) == 1:
+        return matches[0][1]
+    if matches:
+        raise RuntimeError(f"Several tokens named “{entry.token_label}” are connected and "
+                           "they can't be told apart. Unplug the ones you don't need "
+                           "and try again.")
     raise RuntimeError(f"Token “{entry.token_label}” not found. Is it plugged in?")
+
+
+def _holds_cert(token, cert: x509.Certificate) -> bool:
+    """True if the token shows `cert` without a login."""
+    try:
+        with token.open() as session:
+            return any(c.sha256 == cert.sha256 for c, _, _ in _read_certs(session))
+    except pkcs11.PKCS11Error as e:
+        log.info("cannot list certificates on %s: %r", _token_ident(token)[0], e)
+        return False
 
 
 def open_signing_session(entry: CertEntry, pin: str | None):

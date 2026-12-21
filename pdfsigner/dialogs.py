@@ -179,11 +179,21 @@ class SignDialog(Adw.Dialog):
             self._update_sensitive()
             return False
 
+        # Name the token by serial too when two connected tokens share a label
+        serials: dict[str, set[str]] = {}
+        for e in entries:
+            serials.setdefault(e.token_label, set()).add(e.token_serial)
+
+        def token_name(e):
+            if len(serials[e.token_label]) > 1 and e.token_serial:
+                return f"{e.token_label} (serial {e.token_serial})"
+            return e.token_label
+
         rows, group, preselect = [], None, None
         last = (self.config.last_module, self.config.last_token_serial, self.config.last_cert_id)
         for e in entries:
             if e.locked:
-                title = e.token_label
+                title = token_name(e)
                 subtitle = "Certificates are shown after login — enter the PIN and sign"
             else:
                 title = e.subject_name or e.cert_label or "Certificate"
@@ -192,7 +202,7 @@ class SignDialog(Adw.Dialog):
                     bits.append(f"Issued by {e.issuer_name}")
                 if e.not_after:
                     bits.append(f"valid until {e.not_after:%Y-%m-%d}")
-                bits.append(f"on {e.token_label}")
+                bits.append(f"on {token_name(e)}")
                 subtitle = ", ".join(bits)
             row = Adw.ActionRow(title=GLib.markup_escape_text(title),
                                 subtitle=GLib.markup_escape_text(subtitle), subtitle_lines=2)

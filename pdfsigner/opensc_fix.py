@@ -150,17 +150,78 @@ def _record_payload(rec: bytes) -> bytes:
     return rec
 
 
+def _readers_with_card() -> list[str]:
+    """Numbers of the readers that hold a card, from `opensc-tool -l`."""
+    try:
+        out = subprocess.run(["opensc-tool", "-l"], capture_output=True, text=True,
+                             timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log.info("opensc-tool -l failed: %r", e)
+        return []
+    return [m.group(1) for m in re.finditer(r"^\s*(\d+)\s+Yes\b", out, re.M)]
+
+
+def _tokeninfo_serial(files) -> str | None:
+    """The serial number in the card's PKCS#15 TokenInfo (EF 5032), as hex."""
+    path = next((p for p in files if p.endswith("5032") and len(p) > 4), None)
+    if path is None or files[path][0] != "data":
+        return None
+    for tag, val in _tlv(files[path][1]):
+        if tag != 0x30:
+            continue
+        for t, v in _tlv(val):
+            if t == 0x04:  # serialNumber OCTET STRING (after the version INTEGER)
+                return v.hex()
+        break
+    return None
+
+
+def _serial_matches(token_serial: str, card_serial: str | None) -> bool:
+    if not card_serial or not token_serial:
+        return False
+    t, c = token_serial.lower(), card_serial.lower()
+    if t == c:
+        return True
+    # OpenSC shows at most 16 characters of a longer TokenInfo serial (the end
+    # of it in recent versions, the start in older ones).
+    return len(c) > 16 and len(t) == 16 and (c.endswith(t) or c.startswith(t))
+
+
+def _dump_card(token_serial: str):
+    """`opensc-tool -f` output of the card with `token_serial`, parsed, and the
+    card's full TokenInfo serial. Without -r opensc-tool reads the first
+    reader, which with several readers can be another card."""
+    readers = _readers_with_card()
+    candidates = []
+    for nr in readers or ["0"]:
+        try:
+            out = subprocess.run(["opensc-tool", "-r", nr, "-f"], capture_output=True,
+                                 text=True, timeout=60).stdout
+        except (OSError, subprocess.TimeoutExpired) as e:
+            log.info("opensc-tool -r %s -f failed: %r", nr, e)
+            continue
+        files = _parse_dump(out)
+        card_serial = _tokeninfo_serial(files)
+        if _serial_matches(token_serial, card_serial):
+            # Cards of one kind can share a serial (EuroCert CardOS: "31").
+            # OpenSC names its cache files by serial, so such cards share
+            # them anyway; the first one is as good as any.
+            return files, card_serial
+        candidates.append(files)
+    # Only one card connected: it is the one, even if its serial couldn't be read
+    if len(readers) <= 1 and len(candidates) == 1:
+        return candidates[0], None
+    log.info("no card with serial %s found in %d reader(s)", token_serial, len(readers))
+    return None, None
+
+
 def repair_token(token_serial: str) -> bool:
     """Put the card's AODF into OpenSC's cache. True if a file was written."""
     if not _enabled:
         return False
-    try:
-        out = subprocess.run(["opensc-tool", "-f"], capture_output=True, text=True,
-                             timeout=60).stdout
-    except (OSError, subprocess.TimeoutExpired) as e:
-        log.info("opensc-tool failed: %r", e)
+    files, card_serial = _dump_card(token_serial)
+    if not files:
         return False
-    files = _parse_dump(out)
     odf_path = next((p for p in files if p.endswith("5031") and len(p) > 4), None)
     if odf_path is None or files[odf_path][0] != "data":
         log.info("no ODF found in card dump")

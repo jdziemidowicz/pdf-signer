@@ -84,6 +84,19 @@ There is no automated test suite. Verify changes by running the code:
   private config with file caching, fills the cache from `opensc-tool -f`
   output and reinitialises the module. `setup_environment()` must run before
   any PKCS#11 module is loaded; `token.py` calls it on import.
+  `opensc-tool` reads reader 0 unless given `-r`, so `repair_token()` dumps
+  each reader with a card and uses the one whose TokenInfo serial matches.
+- **Several readers / identifying a token:** never find a token again by slot
+  id alone. Slot ids move between cards when readers are re-plugged, and a
+  PIN sent to the wrong card counts as a failed attempt there. Serials don't
+  identify a card either: EuroCert CardOS cards all report serial `31`, and
+  OpenSC shows one card as several slots (one per PIN) with the same serial.
+  `token._token_for()` matches label and serial, then prefers the token that
+  holds the chosen certificate, and uses the slot id only as a last resort.
+- **One scan at a time:** two threads reading the same PKCS#11 module at once
+  corrupt memory (segfaults, "malloc(): unaligned tcache chunk" with
+  SoftHSM). `token.scan_all()` holds a lock; keep new token access behind it
+  or on the signing worker only.
 - **Rotated pages:** placements are made in displayed coordinates and
   converted with the page's derotation and transformation matrices. The stamp
   is wrapped in a rotation matrix so it reads upright (see `_RotatedStamp` and
