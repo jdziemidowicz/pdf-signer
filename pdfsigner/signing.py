@@ -42,6 +42,10 @@ def font_path() -> str:
     pyHanko writes glyph widths in raw font units, which is only correct for
     fonts with 1000 units per em. Most system fonts use 2048, so convert a
     copy once and cache it.
+
+    The TrueType hinting is removed: rescaling doesn't fix the values
+    hard-coded in the hinting programs, and renderers that run them (Adobe
+    Acrobat on Windows) draw the glyphs squashed and twice as tall.
     """
     from fontTools.ttLib import TTFont
 
@@ -53,18 +57,44 @@ def font_path() -> str:
     if font["head"].unitsPerEm == 1000:
         return src
     cache_dir = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "pdf-signer"
-    dest = cache_dir / (Path(src).stem + "-1000upm-v2.ttf")
+    dest = cache_dir / (Path(src).stem + "-1000upm-v3.ttf")
     if not dest.is_file() or dest.stat().st_mtime < os.path.getmtime(src):
         from fontTools.ttLib.scaleUpem import scale_upem
         font = TTFont(src)
         scale_upem(font, 1000)
+        _remove_hinting(font)
         if "FFTM" in font:
             del font["FFTM"]
         cache_dir.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_suffix(".tmp")
         font.save(str(tmp))
         tmp.replace(dest)
+        for old in cache_dir.glob(Path(src).stem + "-1000upm*.ttf"):
+            if old != dest:
+                old.unlink(missing_ok=True)
     return str(dest)
+
+
+def _remove_hinting(font) -> None:
+    """Drop TrueType hinting: glyph programs and the tables that drive them."""
+    for tag in ("fpgm", "prep", "cvt ", "hdmx", "VDMX", "LTSH", "cvar"):
+        if tag in font:
+            del font[tag]
+    if "glyf" in font:
+        glyf = font["glyf"]
+        for name in font.getGlyphOrder():
+            glyf[name].removeHinting()
+    if "maxp" in font and font["maxp"].tableVersion >= 0x00010000:
+        maxp = font["maxp"]
+        for attr in ("maxZones", "maxTwilightPoints", "maxStorage",
+                     "maxFunctionDefs", "maxInstructionDefs", "maxStackElements",
+                     "maxSizeOfInstructions"):
+            setattr(maxp, attr, 0)
+        maxp.maxZones = 1  # 0 isn't valid
+    if "gasp" in font:
+        # Without hinting, ask for smoothing at every size
+        font["gasp"].version = 1
+        font["gasp"].gaspRange = {0xFFFF: 0x000F}
 
 
 @dataclass

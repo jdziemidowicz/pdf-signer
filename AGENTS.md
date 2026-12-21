@@ -69,7 +69,12 @@ There is no automated test suite. Verify changes by running the code:
   right for fonts with 1000 units per em. `signing.font_path()` converts
   DejaVu Sans to 1000 upm with fontTools and caches the result in
   `~/.cache/pdf-signer/`. Keep that conversion when changing fonts, or the
-  stamp text comes out widely spaced.
+  stamp text comes out widely spaced. The conversion also strips TrueType
+  hinting: the hinting programs keep 2048-unit values, and Acrobat on Windows
+  runs them and draws the glyphs squashed and twice as tall. Linux viewers
+  don't run hinting, so check with a hinting rasterizer (e.g. Pillow's
+  `ImageFont.truetype` at 11–16 px) after touching font code. Bump the cache
+  file name when the conversion changes.
 - **Raw RSA mechanism:** some cards (e.g. CardOS 5.3) don't support
   `CKM_SHA256_RSA_PKCS`. `token.use_raw_mechanism()` detects this, and the
   signer then hashes on the host and signs with `CKM_RSA_PKCS`.
