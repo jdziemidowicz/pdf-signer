@@ -142,6 +142,13 @@ def _cn(name: x509.Name) -> str:
     return name.human_friendly
 
 
+_CURVE_NAMES = {
+    "secp256r1": "P-256", "secp384r1": "P-384", "secp521r1": "P-521",
+    "brainpoolp256r1": "brainpoolP256r1", "brainpoolp384r1": "brainpoolP384r1",
+    "brainpoolp512r1": "brainpoolP512r1",
+}
+
+
 @dataclass
 class CertEntry:
     """A certificate found on a token (or a locked token whose certs need a PIN)."""
@@ -191,6 +198,27 @@ class CertEntry:
             return (f"The certificate expired on {self.cert.not_valid_after:%Y-%m-%d}. "
                     "Use a valid certificate.")
         return None
+
+    @property
+    def key_type(self) -> str:
+        """e.g. "RSA 2048-bit" or "ECC P-256"; "" if unknown."""
+        if not self.cert:
+            return ""
+        pub = self.cert.public_key
+        try:
+            algo = pub.algorithm
+            if algo == "rsa":
+                return f"RSA {pub.bit_size}-bit"
+            if algo == "ec":
+                kind, curve = pub.curve
+                if kind == "named":
+                    return f"ECC {_CURVE_NAMES.get(curve, curve)}"
+                return f"ECC {pub.bit_size}-bit"
+            if algo in ("ed25519", "ed448"):
+                return algo.capitalize()  # "Ed25519"
+            return algo.upper()
+        except Exception:  # unusual key encodings: don't break the list
+            return ""
 
     @property
     def non_repudiation(self) -> bool:

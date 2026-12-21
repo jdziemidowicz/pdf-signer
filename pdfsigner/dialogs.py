@@ -258,14 +258,16 @@ class SignDialog(Adw.Dialog):
             else:
                 title = e.subject_name or e.cert_label or "Certificate"
                 bits = []
+                if e.key_type:
+                    bits.append(f"{e.key_type} key")
                 if e.issuer_name:
-                    bits.append(f"Issued by {e.issuer_name}")
+                    bits.append(f"{'issued' if bits else 'Issued'} by {e.issuer_name}")
                 if e.not_after:
                     bits.append(f"valid until {e.not_after:%Y-%m-%d}")
                 bits.append(f"on {token_name(e)}")
                 subtitle = ", ".join(bits)
             row = Adw.ActionRow(title=GLib.markup_escape_text(title),
-                                subtitle=GLib.markup_escape_text(subtitle), subtitle_lines=2)
+                                subtitle=GLib.markup_escape_text(subtitle), subtitle_lines=3)
             check = Gtk.CheckButton(valign=Gtk.Align.CENTER)
             if group is None:
                 group = check
