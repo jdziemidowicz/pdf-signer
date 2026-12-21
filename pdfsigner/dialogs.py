@@ -163,20 +163,16 @@ class SignDialog(Adw.Dialog):
     def _scan_done(self, entries, errors, modules):
         self.refresh_btn.set_sensitive(True)
         # Expired (or not yet valid) certificates can't sign: don't offer them.
-        hidden = sum(1 for e in entries if e.expired)
         entries = [e for e in entries if not e.expired]
         self.entries = entries
         self.selected = None
         if not entries:
-            if hidden:
-                msg = (f"Only expired certificates were found ({hidden}). Plug in a "
-                       "token with a valid certificate and press refresh.")
-            elif not modules:
+            if not modules:
                 msg = ("No PKCS#11 driver found. Install your token's driver "
                        "(e.g. the “opensc” package or the vendor's software), "
                        "or add its .so module in Preferences.")
             else:
-                msg = "No token with a certificate found. Plug in your USB token and press refresh."
+                msg = "No token with a valid certificate found. Plug in your USB token and press refresh."
             row = Adw.ActionRow(title="No certificates", subtitle=msg, subtitle_lines=4)
             row.add_prefix(Gtk.Image(icon_name="dialog-warning-symbolic"))
             rows = [row]
@@ -232,12 +228,6 @@ class SignDialog(Adw.Dialog):
             rows.append(row)
             if e.key() == last:
                 preselect = check
-        if hidden:
-            note = Adw.ActionRow(
-                subtitle=(f"{hidden} expired certificate{'s' if hidden > 1 else ''} "
-                          "not shown"))
-            note.add_css_class("dim-label")
-            rows.append(note)
         self._set_cert_rows(rows)
         (preselect or group).set_active(True)
         self.pin_row.grab_focus()
