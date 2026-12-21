@@ -83,7 +83,7 @@ class PageView(Gtk.Widget):
         self.stamp_texture: Gdk.Texture | None = None
         self.show_image = True
         self.show_text = True
-        self.preview_lines = ["Digitally signed by", "Your Name", "Date: …"]
+        self.preview_lines = ["Digitally signed by", "Your Name", "…"]
         self._highlight = None  # (page, (x0, y0, x1, y1)) in displayed points
         self._highlight_timer = 0
 

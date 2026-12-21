@@ -128,7 +128,7 @@ def _esc(s: str) -> str:
 def stamp_text(signer_name: str, req: SignRequest) -> str:
     lines = ["Digitally signed by", _esc(signer_name)]
     if req.show_date:
-        lines.append("Date: %(ts)s")
+        lines.append("%(ts)s")
     return "\n".join(lines)
 
 
@@ -314,7 +314,7 @@ def sign(req: SignRequest) -> list[str]:
         style = build_stamp_style(req, box_w, box_h, text.count("\n") + 1)
         if isinstance(style, TextStampStyle):
             style = dataclasses.replace(style, stamp_text=text,
-                                        timestamp_format="%Y-%m-%d %H:%M")
+                                        timestamp_format="%Y-%m-%d %H:%M %Z")
         if rotation:
             style = _rotating_style(style, rotation)
 
