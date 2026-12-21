@@ -71,11 +71,13 @@ class MainWindow(Adw.ApplicationWindow):
         # page view
         self.view = PageView()
         self.view.connect("selection-changed", self._on_selection_changed)
+        self.view.connect("page-changed", lambda *_: self._update_ui())
         self.scroller = Gtk.ScrolledWindow(hexpand=True, vexpand=True)
         self.scroller.add_css_class("pdf-canvas")
         # The page fills the viewport, so "scroll to the focused widget" would
         # jump to its end whenever focus returns to it (e.g. a dialog closes).
         self.scroller.set_child(Gtk.Viewport(child=self.view, scroll_to_focus=False))
+        self.view.set_vadjustment(self.scroller.get_vadjustment())
         self.scroller.get_hadjustment().connect("notify::page-size", self._on_viewport_resize)
 
         # bottom bar: hint, page navigation, zoom
@@ -263,19 +265,19 @@ class MainWindow(Adw.ApplicationWindow):
         except Exception as e:
             show_error(self, "Cannot open file", f"{os.path.basename(path)}: {e}")
             return
-        page = self.view.page_index if keep_page else 0
+        # keep_page: the same document reopened (after signing), stay in place
+        anchor = self.view.view_anchor() if keep_page and self.doc else None
         if self.doc:
             self.doc.close()
         self.doc, self.path = doc, path
         self.view.set_document(doc)
-        self.view.set_page(page)
+        self.view.scroll_to(*(anchor or (0,)))
         self.fit_width = True
         GLib.idle_add(self.zoom_fit)
         self._show_existing_signatures(path)
         if not keep_page:  # (keep_page: reopened after signing, tokens unchanged)
             self.scanner.start()
         self._update_ui()
-        self.scroller.get_vadjustment().set_value(0)
 
     def show_signatures(self):
         if self.doc and self.signature_count:
@@ -293,19 +295,10 @@ class MainWindow(Adw.ApplicationWindow):
                                             timeout=5))
 
     def _show_signature_on_page(self, page, rect):
-        self.fit_width = False
-        self.view.set_page(page)
-        self._update_ui()
-
-        def scroll():
-            # bring the signature into view, then flash it
-            adj = self.scroller.get_vadjustment()
-            y = rect[1] * self.view.zoom + self.view.get_margin_top()
-            adj.set_value(max(0, y - adj.get_page_size() / 3))
-            self.view.flash(page, rect)
-            return False
-
-        GLib.idle_add(scroll)
+        # bring the signature into view, a third down the window, and flash it
+        adj = self.scroller.get_vadjustment()
+        self.view.scroll_to(page, rect[1], above=adj.get_page_size() / 3)
+        self.view.flash(page, rect)
 
     def _show_existing_signatures(self, path):
         count = 0
@@ -326,11 +319,7 @@ class MainWindow(Adw.ApplicationWindow):
 
     def go_page(self, delta):
         if self.doc:
-            self.view.set_page(self.view.page_index + delta)
-            self.scroller.get_vadjustment().set_value(0)
-            if self.fit_width:
-                self.zoom_fit()
-            self._update_ui()
+            self.view.scroll_to(self.view.current_page() + delta)
 
     def zoom_by(self, f):
         self.fit_width = False
@@ -341,7 +330,7 @@ class MainWindow(Adw.ApplicationWindow):
             return False
         self.fit_width = True
         avail = self.scroller.get_width() - 48
-        pw, ph = self.view.page_size()
+        pw = self.view.max_page_width()
         if avail > 50 and pw > 0:
             self.view.set_zoom(min(avail / pw, 2.0))
         return False
