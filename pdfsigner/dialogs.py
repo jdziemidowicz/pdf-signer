@@ -123,12 +123,12 @@ class TokenScanner:
 
 
 class SignDialog(Adw.Dialog):
-    """Pick certificate and enter PIN; Sign asks where to save (the original file
-    name is the default). Calls on_sign(entry, pin, out_path, remember, pin_saved):
+    """Pick certificate and enter PIN; the open file is then signed in place.
+    Calls on_sign(entry, pin, remember, pin_saved):
     `remember` asks to keep the PIN in the keyring after a successful signing
     (False: forget it), `pin_saved` says the PIN came from the keyring."""
 
-    def __init__(self, config: Config, input_path: str, on_sign, scanner: TokenScanner):
+    def __init__(self, config: Config, on_sign, scanner: TokenScanner):
         # Grow with the content (spinner, then the certificate list); the
         # scrolled window below scrolls only when the window is too short.
         super().__init__(title="Sign Document", follows_content_size=True)
@@ -137,8 +137,6 @@ class SignDialog(Adw.Dialog):
         self.on_sign = on_sign
         self.entries: list[tok.CertEntry] = []
         self.selected: tok.CertEntry | None = None
-        self.input_path = input_path
-        self._choosing_output = False
         self._pin_saved = False  # the PIN field holds the keyring's PIN
         self._filling_pin = False
 
@@ -328,35 +326,14 @@ class SignDialog(Adw.Dialog):
             bool(self.pin_row.get_text()) or self.selected.protected_auth)
         self.sign_btn.set_sensitive(ok)
 
-    # ----- output -----------------------------------------------------------
+    # ----- signing ----------------------------------------------------------
 
     def _on_sign_clicked(self, *_):
-        if not self.sign_btn.get_sensitive() or self._choosing_output:
+        if not self.sign_btn.get_sensitive():
             return
-        # Ask where to save; the original file is the default (the chooser
-        # asks before overwriting it). Cancelling returns to this dialog.
-        dlg = Gtk.FileDialog(title="Save Signed PDF")
-        dlg.set_initial_folder(Gio.File.new_for_path(
-            os.path.dirname(os.path.abspath(self.input_path))))
-        dlg.set_initial_name(os.path.basename(self.input_path))
-        dlg.set_filters(_filters(_filter("PDF documents", ["application/pdf"], ["*.pdf"])))
+        self._start_signing()
 
-        def done(d, res):
-            self._choosing_output = False
-            try:
-                f = d.save_finish(res)
-            except GLib.Error:
-                return
-            if f and f.get_path():
-                path = f.get_path()
-                if not path.lower().endswith(".pdf"):
-                    path += ".pdf"
-                self._start_signing(path)
-
-        self._choosing_output = True
-        dlg.save(self.get_root(), None, done)
-
-    def _start_signing(self, out):
+    def _start_signing(self):
         e = self.selected
         if e is None:
             return
@@ -370,7 +347,7 @@ class SignDialog(Adw.Dialog):
         self.config.save()
         pin = self.pin_row.get_text() or None
         self.close()
-        self.on_sign(e, pin, out, remember, self._pin_saved)
+        self.on_sign(e, pin, remember, self._pin_saved)
 
 
 class PreferencesDialog(Adw.PreferencesDialog):

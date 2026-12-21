@@ -44,9 +44,9 @@ To run from the source tree without installing, use `./run.sh [file.pdf]`.
 2. **Click** on the page to drop a signature box, or **drag** to draw one.
    Drag the box to move it, drag its corner to resize it, press Delete to
    remove it.
-3. Press **Sign…** (Ctrl+S). Pick the certificate and enter the PIN. Press
-   **Sign** and choose where to save; the original file name is the default,
-   so you can sign the file in place.
+3. Press **Sign…** (Ctrl+S). Pick the certificate, enter the PIN and press
+   **Sign**. The signature is added to the open file itself; earlier
+   signatures in it stay valid.
 4. The signed document is reopened so you can check the result.
 
 Turn on **Remember PIN** in the signing dialog to keep the PIN in your

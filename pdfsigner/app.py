@@ -361,13 +361,14 @@ class MainWindow(Adw.ApplicationWindow):
     def start_sign(self):
         if not self.doc or not self.view.has_selection() or self.busy:
             return
-        SignDialog(self.config, self.path, self._do_sign, self.scanner).present(self)
+        SignDialog(self.config, self._do_sign, self.scanner).present(self)
 
-    def _do_sign(self, entry, pin, out_path, remember=False, pin_saved=False):
-        # (out_path may equal the input: the input is read fully before writing)
+    def _do_sign(self, entry, pin, remember=False, pin_saved=False):
+        # Sign the open file in place: the input is read fully before writing,
+        # and the result replaces it only once signing has succeeded.
         c = self.config
         req = signing.SignRequest(
-            input_path=self.path, output_path=out_path, entry=entry, pin=pin,
+            input_path=self.path, output_path=self.path, entry=entry, pin=pin,
             placement=self.view.placement(), appearance=c.appearance,
             image_path=c.image_path, show_date=c.show_date,
             tsa_url=c.tsa_url, ltv=c.ltv)
@@ -408,7 +409,7 @@ class MainWindow(Adw.ApplicationWindow):
             self.refresh_preview()
         self.config.save()
         self.open_file(req.output_path, keep_page=True)
-        toast = Adw.Toast(title=f"Signed and saved as {os.path.basename(req.output_path)}",
+        toast = Adw.Toast(title=f"Signed and saved {os.path.basename(req.output_path)}",
                           button_label="Show in Folder", timeout=8)
         toast.connect("button-clicked", lambda *_: self._show_in_folder(req.output_path))
         self.toasts.add_toast(toast)

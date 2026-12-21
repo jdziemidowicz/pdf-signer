@@ -17,7 +17,7 @@ general PDF editing features.
 | --- | --- |
 | `pdfsigner/app.py` | `SignerApp` (Adw.Application) and `MainWindow`: header bar, banner, page viewer, actions and shortcuts, signing in a worker thread |
 | `pdfsigner/viewer.py` | `PageView`, a custom Gtk.Widget that renders a page with PyMuPDF and handles placing, moving and resizing the signature box |
-| `pdfsigner/dialogs.py` | `SignDialog` (choose certificate, PIN, output), `PreferencesDialog`, `SignaturesDialog` (validation details) |
+| `pdfsigner/dialogs.py` | `SignDialog` (choose certificate and PIN; signs the open file in place), `PreferencesDialog`, `SignaturesDialog` (validation details) |
 | `pdfsigner/pinstore.py` | Optional "Remember PIN": saves PINs in the desktop keyring through libsecret (`gir1.2-secret-1`) |
 | `pdfsigner/signing.py` | Builds the stamp style and signs with pyHanko (`sign(SignRequest)`) |
 | `pdfsigner/token.py` | PKCS#11 module discovery, token and certificate scanning, login, key lookup |
