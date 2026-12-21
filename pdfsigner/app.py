@@ -1,0 +1,465 @@
+"""Main window and application."""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+import threading
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+import pymupdf
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
+
+from . import APP_ID, APP_NAME, VERSION
+from . import signing
+from .config import APPEARANCE_IMAGE, APPEARANCE_TEXT, Config
+from .dialogs import PreferencesDialog, SignaturesDialog, SignDialog, _filter, _filters, friendly_error, show_error
+from .viewer import PageView
+
+log = logging.getLogger(__name__)
+
+CSS = b"""
+.pdf-canvas { background-color: alpha(@view_fg_color, 0.06); }
+"""
+
+
+class MainWindow(Adw.ApplicationWindow):
+    def __init__(self, app: "SignerApp"):
+        super().__init__(application=app, title=APP_NAME, default_width=980, default_height=900)
+        self.config: Config = app.config
+        self.path: str | None = None
+        self.doc: pymupdf.Document | None = None
+        self.fit_width = True
+        self.busy = False
+
+        # header
+        header = Adw.HeaderBar()
+        open_btn = Gtk.Button(icon_name="document-open-symbolic", tooltip_text="Open PDF (Ctrl+O)")
+        open_btn.set_action_name("win.open")
+        header.pack_start(open_btn)
+        self.title = Adw.WindowTitle(title=APP_NAME, subtitle="")
+        header.set_title_widget(self.title)
+
+        menu = Gio.Menu()
+        doc_section = Gio.Menu()
+        doc_section.append("Signatures…", "win.signatures")
+        menu.append_section(None, doc_section)
+        app_section = Gio.Menu()
+        app_section.append("Preferences", "app.preferences")
+        app_section.append("About PDF Signer", "app.about")
+        menu.append_section(None, app_section)
+        header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu,
+                                       primary=True, tooltip_text="Main menu"))
+        self.sign_btn = Gtk.Button(label="Sign…", sensitive=False,
+                                   tooltip_text="Place the signature on the page first")
+        self.sign_btn.add_css_class("suggested-action")
+        self.sign_btn.set_action_name("win.sign")
+        header.pack_end(self.sign_btn)
+
+        # banner for documents that already contain signatures
+        self.banner = Adw.Banner(revealed=False, button_label="Show Signatures")
+        self.banner.set_action_name("win.signatures")
+        self.signature_count = 0
+
+        # page view
+        self.view = PageView()
+        self.view.connect("selection-changed", self._on_selection_changed)
+        self.scroller = Gtk.ScrolledWindow(hexpand=True, vexpand=True)
+        self.scroller.add_css_class("pdf-canvas")
+        self.scroller.set_child(self.view)
+        self.scroller.get_hadjustment().connect("notify::page-size", self._on_viewport_resize)
+
+        # bottom bar: hint, page navigation, zoom
+        self.hint = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
+        self.hint.add_css_class("dim-label")
+        self.prev_btn = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text="Previous page")
+        self.prev_btn.set_action_name("win.prev-page")
+        self.next_btn = Gtk.Button(icon_name="go-next-symbolic", tooltip_text="Next page")
+        self.next_btn.set_action_name("win.next-page")
+        self.page_label = Gtk.Label(width_chars=9)
+        zoom_out = Gtk.Button(icon_name="zoom-out-symbolic", tooltip_text="Zoom out (Ctrl+−)")
+        zoom_out.set_action_name("win.zoom-out")
+        zoom_in = Gtk.Button(icon_name="zoom-in-symbolic", tooltip_text="Zoom in (Ctrl++)")
+        zoom_in.set_action_name("win.zoom-in")
+        fit = Gtk.Button(icon_name="zoom-fit-best-symbolic", tooltip_text="Fit width (Ctrl+0)")
+        fit.set_action_name("win.zoom-fit")
+        for b in (self.prev_btn, self.next_btn, zoom_out, zoom_in, fit):
+            b.add_css_class("flat")
+        bottom = Gtk.Box(spacing=4, margin_start=12, margin_end=6, margin_top=4, margin_bottom=4)
+        bottom.append(self.hint)
+        bottom.append(self.prev_btn)
+        bottom.append(self.page_label)
+        bottom.append(self.next_btn)
+        bottom.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL, margin_start=6,
+                                    margin_end=6))
+        bottom.append(zoom_out)
+        bottom.append(zoom_in)
+        bottom.append(fit)
+
+        doc_view = Adw.ToolbarView()
+        doc_view.add_top_bar(self.banner)
+        doc_view.set_content(self.scroller)
+        doc_view.add_bottom_bar(bottom)
+
+        # empty state
+        empty = Adw.StatusPage(icon_name="document-edit-symbolic", title="Sign a PDF",
+                               description="Open a PDF document or drop it here, place "
+                                           "your signature on the page, then sign with your "
+                                           "USB token.")
+        open2 = Gtk.Button(label="Open PDF…", halign=Gtk.Align.CENTER)
+        open2.add_css_class("pill")
+        open2.add_css_class("suggested-action")
+        open2.set_action_name("win.open")
+        empty.set_child(open2)
+
+        # progress overlay
+        self.progress = Adw.StatusPage(title="Signing…",
+                                       description="Waiting for the token. If your reader has "
+                                                   "a PIN pad, enter the PIN there.")
+        self.progress.set_child(Adw.Spinner(width_request=48, height_request=48))
+
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        self.stack.add_named(empty, "empty")
+        self.stack.add_named(doc_view, "doc")
+        self.stack.add_named(self.progress, "busy")
+
+        self.toasts = Adw.ToastOverlay(child=self.stack)
+        tv = Adw.ToolbarView()
+        tv.add_top_bar(header)
+        tv.set_content(self.toasts)
+        self.set_content(tv)
+
+        # drag & drop
+        drop = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
+        drop.connect("drop", self._on_drop)
+        self.add_controller(drop)
+
+        # keys
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self._on_key)
+        self.add_controller(keys)
+
+        self._add_actions()
+        self.refresh_preview()
+        self._update_ui()
+
+    # ----- actions -----------------------------------------------------------
+
+    def _add_actions(self):
+        def act(name, cb):
+            a = Gio.SimpleAction.new(name, None)
+            a.connect("activate", lambda *_: cb())
+            self.add_action(a)
+            return a
+
+        act("open", self.choose_file)
+        self.sign_action = act("sign", self.start_sign)
+        self.prev_action = act("prev-page", lambda: self.go_page(-1))
+        self.next_action = act("next-page", lambda: self.go_page(+1))
+        act("zoom-in", lambda: self.zoom_by(1.25))
+        act("zoom-out", lambda: self.zoom_by(0.8))
+        act("zoom-fit", self.zoom_fit)
+        self.signatures_action = act("signatures", self.show_signatures)
+        app = self.get_application()
+        app.set_accels_for_action("win.open", ["<Control>o"])
+        app.set_accels_for_action("win.sign", ["<Control>s"])
+        app.set_accels_for_action("win.zoom-in", ["<Control>plus", "<Control>equal"])
+        app.set_accels_for_action("win.zoom-out", ["<Control>minus"])
+        app.set_accels_for_action("win.zoom-fit", ["<Control>0"])
+        app.set_accels_for_action("win.signatures", ["<Control>i"])
+        app.set_accels_for_action("win.prev-page", ["Page_Up"])
+        app.set_accels_for_action("win.next-page", ["Page_Down"])
+
+    def _on_key(self, _ctl, keyval, _code, _state):
+        if keyval in (Gdk.KEY_Delete, Gdk.KEY_Escape, Gdk.KEY_BackSpace) and self.view.has_selection():
+            self.view.clear_selection()
+            return True
+        return False
+
+    def _update_ui(self):
+        has_doc = self.doc is not None
+        self.signatures_action.set_enabled(has_doc and self.signature_count > 0)
+        if not self.busy:
+            self.stack.set_visible_child_name("doc" if has_doc else "empty")
+        if has_doc:
+            n = self.doc.page_count
+            i = self.view.page_index
+            self.page_label.set_label(f"{i + 1} / {n}")
+            self.prev_action.set_enabled(i > 0)
+            self.next_action.set_enabled(i < n - 1)
+            self.title.set_title(os.path.basename(self.path))
+            self.title.set_subtitle(os.path.dirname(self.path))
+        else:
+            self.prev_action.set_enabled(False)
+            self.next_action.set_enabled(False)
+            self.title.set_title(APP_NAME)
+            self.title.set_subtitle("")
+        sel = self.view.has_selection()
+        self.sign_action.set_enabled(has_doc and sel and not self.busy)
+        self.sign_btn.set_tooltip_text("Sign the document (Ctrl+S)" if sel else
+                                       "Place the signature on the page first")
+        if sel:
+            p = self.view.selection_page + 1
+            on = "" if p == self.view.page_index + 1 else f" (on page {p})"
+            self.hint.set_label(f"Signature placed{on}. Drag to move, corner to resize, "
+                                f"Delete to remove.")
+        else:
+            self.hint.set_label("Click or drag on the page to place your signature.")
+
+    def refresh_preview(self):
+        c = self.config
+        image = c.image_path or signing.DEFAULT_IMAGE
+        lines = ["Digitally signed by", self._signer_preview_name()]
+        if c.show_date:
+            lines.append("Date: " + GLib.DateTime.new_now_local().format("%Y-%m-%d %H:%M:%S %z"))
+        self.view.set_stamp_preview(image, c.appearance != APPEARANCE_TEXT,
+                                    c.appearance != APPEARANCE_IMAGE, lines)
+        self.view.default_size = (c.box_width, c.box_height)
+
+    def _signer_preview_name(self):
+        return getattr(self, "_last_signer", None) or "Your Name"
+
+    # ----- file handling ------------------------------------------------------
+
+    def choose_file(self):
+        dlg = Gtk.FileDialog(title="Open PDF")
+        dlg.set_filters(_filters(_filter("PDF documents", ["application/pdf"], ["*.pdf"])))
+        if self.path:
+            dlg.set_initial_folder(Gio.File.new_for_path(os.path.dirname(self.path)))
+
+        def done(d, res):
+            try:
+                f = d.open_finish(res)
+            except GLib.Error:
+                return
+            if f and f.get_path():
+                self.open_file(f.get_path())
+
+        dlg.open(self, None, done)
+
+    def _on_drop(self, _target, value, _x, _y):
+        files = value.get_files()
+        if files and files[0].get_path():
+            self.open_file(files[0].get_path())
+            return True
+        return False
+
+    def open_file(self, path: str, keep_page: bool = False):
+        try:
+            doc = pymupdf.open(path)
+            if not doc.is_pdf:
+                raise ValueError("Not a PDF document")
+            if doc.needs_pass:
+                raise ValueError("Password-protected PDF files are not supported")
+        except Exception as e:
+            show_error(self, "Cannot open file", f"{os.path.basename(path)}: {e}")
+            return
+        page = self.view.page_index if keep_page else 0
+        if self.doc:
+            self.doc.close()
+        self.doc, self.path = doc, path
+        self.view.set_document(doc)
+        self.view.set_page(page)
+        self.fit_width = True
+        GLib.idle_add(self.zoom_fit)
+        self._show_existing_signatures(path)
+        self._update_ui()
+        self.scroller.get_vadjustment().set_value(0)
+
+    def show_signatures(self):
+        if self.doc and self.signature_count:
+            SignaturesDialog(self.path, self._show_signature_on_page,
+                             online=self.config.online_checks).present(self)
+
+    def _show_signature_on_page(self, page, rect):
+        self.fit_width = False
+        self.view.set_page(page)
+        self._update_ui()
+
+        def scroll():
+            # bring the signature into view, then flash it
+            adj = self.scroller.get_vadjustment()
+            y = rect[1] * self.view.zoom + self.view.get_margin_top()
+            adj.set_value(max(0, y - adj.get_page_size() / 3))
+            self.view.flash(page, rect)
+            return False
+
+        GLib.idle_add(scroll)
+
+    def _show_existing_signatures(self, path):
+        count = 0
+        try:
+            from pyhanko.pdf_utils.reader import PdfFileReader
+            with open(path, "rb") as f:
+                count = len(PdfFileReader(f, strict=False).embedded_signatures)
+        except Exception:
+            pass
+        if count:
+            self.banner.set_title(f"This document contains {count} signature"
+                                  f"{'s' if count > 1 else ''}. "
+                                  "Signing again keeps the existing ones valid.")
+        self.banner.set_revealed(bool(count))
+        self.signature_count = count
+
+    # ----- navigation / zoom ---------------------------------------------------
+
+    def go_page(self, delta):
+        if self.doc:
+            self.view.set_page(self.view.page_index + delta)
+            self.scroller.get_vadjustment().set_value(0)
+            if self.fit_width:
+                self.zoom_fit()
+            self._update_ui()
+
+    def zoom_by(self, f):
+        self.fit_width = False
+        self.view.set_zoom(self.view.zoom * f)
+
+    def zoom_fit(self):
+        if not self.doc:
+            return False
+        self.fit_width = True
+        avail = self.scroller.get_width() - 48
+        pw, ph = self.view.page_size()
+        if avail > 50 and pw > 0:
+            self.view.set_zoom(min(avail / pw, 2.0))
+        return False
+
+    def _on_viewport_resize(self, *_):
+        # deferred: changing the zoom re-queues a resize, not allowed mid-allocation
+        if self.fit_width:
+            GLib.idle_add(self.zoom_fit)
+
+    def _on_selection_changed(self, *_):
+        if self.view.selection:
+            _, _, w, h = self.view.selection
+            self.config.box_width, self.config.box_height = round(w, 1), round(h, 1)
+            self.view.default_size = (w, h)
+        self._update_ui()
+
+    # ----- signing --------------------------------------------------------------
+
+    def start_sign(self):
+        if not self.doc or not self.view.has_selection() or self.busy:
+            return
+        SignDialog(self.config, self.path, self._do_sign).present(self)
+
+    def _do_sign(self, entry, pin, out_path):
+        # (out_path may equal the input: the input is read fully before writing)
+        c = self.config
+        req = signing.SignRequest(
+            input_path=self.path, output_path=out_path, entry=entry, pin=pin,
+            placement=self.view.placement(), appearance=c.appearance,
+            image_path=c.image_path, show_date=c.show_date, reason=c.reason,
+            location=c.location, tsa_url=c.tsa_url)
+        self.busy = True
+        self.stack.set_visible_child_name("busy")
+        self._update_ui()
+
+        def work():
+            try:
+                signing.sign(req)
+                GLib.idle_add(self._sign_done, req, None)
+            except Exception as e:
+                log.exception("signing failed")
+                GLib.idle_add(self._sign_done, req, e)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _sign_done(self, req, error):
+        self.busy = False
+        if error is not None:
+            self._update_ui()
+            show_error(self, "Signing failed", friendly_error(error))
+            return False
+        if req.entry.subject_name:
+            self._last_signer = req.entry.subject_name
+            self.refresh_preview()
+        self.config.save()
+        self.open_file(req.output_path, keep_page=True)
+        toast = Adw.Toast(title=f"Signed and saved as {os.path.basename(req.output_path)}",
+                          button_label="Show in Folder", timeout=8)
+        toast.connect("button-clicked", lambda *_: self._show_in_folder(req.output_path))
+        self.toasts.add_toast(toast)
+        return False
+
+    def _show_in_folder(self, path):
+        launcher = Gtk.FileLauncher.new(Gio.File.new_for_path(path))
+        launcher.open_containing_folder(self, None, None)
+
+
+class SignerApp(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID,
+                         flags=Gio.ApplicationFlags.HANDLES_OPEN | Gio.ApplicationFlags.NON_UNIQUE)
+        self.config = Config.load()
+        GLib.set_application_name(APP_NAME)
+        Gtk.Window.set_default_icon_name(APP_ID)
+
+    def do_startup(self):
+        Adw.Application.do_startup(self)
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        for name, cb in (("preferences", self.show_preferences), ("about", self.show_about),
+                         ("quit", self.quit)):
+            a = Gio.SimpleAction.new(name, None)
+            a.connect("activate", lambda *_a, cb=cb: cb())
+            self.add_action(a)
+        self.set_accels_for_action("app.preferences", ["<Control>comma"])
+        self.set_accels_for_action("app.quit", ["<Control>q"])
+
+    def _window(self) -> MainWindow:
+        win = self.get_active_window()
+        if win is None:
+            win = MainWindow(self)
+        return win
+
+    def do_activate(self):
+        self._window().present()
+
+    def do_open(self, files, n_files, hint):
+        win = self._window()
+        win.present()
+        if files and files[0].get_path():
+            win.open_file(files[0].get_path())
+
+    def show_preferences(self):
+        win = self.get_active_window()
+
+        def changed():
+            if isinstance(win, MainWindow):
+                win.refresh_preview()
+                win.view.queue_draw()
+
+        PreferencesDialog(self.config, changed).present(win)
+
+    def show_about(self):
+        about = Adw.AboutDialog(
+            application_name=APP_NAME, application_icon=APP_ID,
+            version=VERSION,
+            comments="Sign PDF documents with a certificate on a USB token or smart card "
+                     "(PKCS#11), with a visible signature stamp.",
+            license_type=Gtk.License.MIT_X11)
+        about.add_credit_section("Built with", ["pyHanko", "PyMuPDF", "GTK", "libadwaita"])
+        about.present(self.get_active_window())
+
+    def do_shutdown(self):
+        try:
+            self.config.save()
+        except OSError:
+            pass
+        Adw.Application.do_shutdown(self)
+
+
+def main():
+    logging.basicConfig(level=os.environ.get("PDF_SIGNER_LOG", "WARNING").upper())
+    logging.getLogger("fontTools").setLevel(logging.ERROR)
+    import warnings
+    warnings.filterwarnings("ignore", category=FutureWarning)
+    return SignerApp().run(sys.argv)

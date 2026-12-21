@@ -1,0 +1,9 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Documents (local test files, possibly confidential or containing signatures)
+*.pdf
+*.part

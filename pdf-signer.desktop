@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PDF Signer
+GenericName=PDF Signing Tool
+Comment=Sign PDF documents with a USB token or smart card
+Exec=@BIN@ %f
+Icon=io.github.pdfsigner.PdfSigner
+Terminal=false
+Categories=Office;Utility;Security;
+MimeType=application/pdf;
+Keywords=pdf;sign;signature;token;smartcard;pkcs11;qualified;
+StartupNotify=true

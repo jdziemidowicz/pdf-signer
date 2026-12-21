@@ -1,0 +1,75 @@
+# PDF Signer
+
+A small native Linux (GTK 4 / libadwaita) app that does one thing: put a
+digital signature on a PDF using a certificate stored on a **USB token or
+smart card**, with a visible stamp (image + signer name + date) on the page,
+much like "Sign with certificate" in Adobe Acrobat Reader.
+
+- PAdES signatures (`ETSI.CAdES.detached`, SHA-256), valid in Acrobat/Reader.
+- Keys stay on the token. Signing goes through the token's PKCS#11 driver.
+- Visible signature: image and text, image only, or text only. Uses your own
+  PNG/JPEG or the built-in seal. Names with diacritics (ą, ł, ż…) work.
+- Existing signatures are preserved (incremental update), so a document can be
+  signed by several people.
+- Optional RFC 3161 timestamp server.
+- Supports PIN pad readers (protected authentication path).
+- Shows details of existing signatures (menu → Signatures…): integrity, changes
+  after signing, signer certificate. With online verification (on by default,
+  Preferences → Verification) it also trusts CAs on the EU Trusted List
+  (eIDAS), says whether a signature is a qualified electronic signature (QES)
+  and checks revocation through OCSP/CRL. This contacts ec.europa.eu, the
+  national trusted list publishers and the issuers' OCSP/CRL servers; the
+  trusted lists are cached for 24 hours.
+
+## Install
+
+```sh
+sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 python3-venv pcscd
+sudo apt install opensc      # driver for most tokens; or install your vendor's driver
+./install.sh                 # per-user install into ~/.local, no root needed
+```
+
+Then start **PDF Signer** from the app menu, use "Open With" on a PDF in
+the file manager, or run `pdf-signer file.pdf`.
+
+To run from the source tree without installing, use `./run.sh [file.pdf]`.
+
+## Usage
+
+1. Open a PDF (button, Ctrl+O, or drag and drop).
+2. **Click** on the page to drop a signature box, or **drag** to draw one.
+   Drag the box to move it, drag its corner to resize it, press Delete to
+   remove it.
+3. Press **Sign…** (Ctrl+S). Pick the certificate, enter the PIN, and optionally
+   add a reason or location. The output defaults to `name-signed.pdf`.
+4. The signed document is reopened so you can check the result.
+
+Signature appearance, the timestamp server and extra drivers are in
+**Preferences** (Ctrl+,).
+
+## Token drivers
+
+The app looks for common PKCS#11 modules automatically: OpenSC, Certum
+(proCertum CardManager / SmartSign), SafeNet eToken / IDPrime, YubiKey,
+Bit4id, Gemalto, KIR Szafir, Encard, and modules registered with p11-kit.
+If your token isn't found, add the vendor's `.so` file under
+Preferences → Tokens.
+
+Troubleshooting: `pkcs11-tool --module /path/to/module.so -L` (from the
+`opensc` package) should list your token. Make sure `pcscd` is running.
+Run with `PDF_SIGNER_LOG=info pdf-signer` to see driver errors.
+
+## Files
+
+- Settings: `~/.config/pdf-signer/config.json`
+- Font cache: `~/.cache/pdf-signer/` (DejaVu Sans converted to 1000 units/em,
+  which pyHanko's font embedding requires)
+- EU Trusted List cache: `~/.cache/pdf-signer/eutl/`
+
+## Limitations
+
+- Encrypted or password-protected PDFs are not supported.
+- No long-term validation data (PAdES-LTA) is embedded.
+- Signature checking covers the signature as made (PAdES-B); signed
+  revocation data embedded in a document (PAdES-LT/LTA) isn't used, the
+  current status is fetched online instead.

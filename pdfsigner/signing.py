@@ -1,0 +1,307 @@
+"""PDF signing with pyHanko: visible PAdES signature, key on a PKCS#11 token."""
+
+from __future__ import annotations
+
+import dataclasses
+import io
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from PIL import Image
+from pyhanko.pdf_utils import layout
+from pyhanko.pdf_utils.content import AppearanceContent
+from pyhanko.pdf_utils.font.opentype import GlyphAccumulatorFactory
+from pyhanko.pdf_utils.images import PdfImage
+from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
+from pyhanko.pdf_utils.reader import PdfFileReader
+from pyhanko.pdf_utils.text import TextBoxStyle
+from pyhanko.sign import fields, signers
+from pyhanko.sign.fields import SigSeedSubFilter
+from pyhanko.sign.pkcs11 import PKCS11Signer
+from pyhanko.stamp import StaticStampStyle, TextStampStyle
+
+from . import token as tok
+from .config import APPEARANCE_IMAGE, APPEARANCE_IMAGE_TEXT, APPEARANCE_TEXT
+
+DATA_DIR = Path(__file__).parent / "data"
+DEFAULT_IMAGE = str(DATA_DIR / "stamp.png")
+_SYSTEM_FONTS = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+]
+
+
+def font_path() -> str:
+    """A Unicode TrueType font usable by pyHanko.
+
+    pyHanko writes glyph widths in raw font units, which is only correct for
+    fonts with 1000 units per em. Most system fonts use 2048, so convert a
+    copy once and cache it.
+    """
+    from fontTools.ttLib import TTFont
+
+    src = next((p for p in _SYSTEM_FONTS if os.path.isfile(p)), None)
+    if src is None:
+        raise RuntimeError("No TrueType font found for the signature text "
+                           "(install fonts-dejavu-core)")
+    font = TTFont(src, lazy=True)
+    if font["head"].unitsPerEm == 1000:
+        return src
+    cache_dir = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "pdf-signer"
+    dest = cache_dir / (Path(src).stem + "-1000upm-v2.ttf")
+    if not dest.is_file() or dest.stat().st_mtime < os.path.getmtime(src):
+        from fontTools.ttLib.scaleUpem import scale_upem
+        font = TTFont(src)
+        scale_upem(font, 1000)
+        if "FFTM" in font:
+            del font["FFTM"]
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(".tmp")
+        font.save(str(tmp))
+        tmp.replace(dest)
+    return str(dest)
+
+
+@dataclass
+class Placement:
+    page: int  # 0-based page index
+    # Rectangle in PDF user space of the page (points, origin bottom-left)
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+    rotation: int = 0  # page /Rotate, so the stamp is drawn upright
+
+
+@dataclass
+class SignRequest:
+    input_path: str
+    output_path: str
+    entry: tok.CertEntry
+    pin: str | None
+    placement: Placement
+    appearance: str = APPEARANCE_IMAGE_TEXT
+    image_path: str = ""
+    show_date: bool = True
+    reason: str = ""
+    location: str = ""
+    tsa_url: str = ""
+
+
+def _esc(s: str) -> str:
+    return s.replace("%", "%%")
+
+
+def stamp_text(signer_name: str, req: SignRequest) -> str:
+    lines = ["Digitally signed by", _esc(signer_name)]
+    if req.show_date:
+        lines.append("Date: %(ts)s")
+    if req.reason:
+        lines.append("Reason: " + _esc(req.reason))
+    if req.location:
+        lines.append("Location: " + _esc(req.location))
+    return "\n".join(lines)
+
+
+class _RotatedStamp(AppearanceContent):
+    """Wraps a stamp so it looks upright on a page with a /Rotate entry."""
+
+    def __init__(self, writer, inner, box, rotation):
+        super().__init__(writer=writer, box=box)
+        self.inner = inner
+        self.rotation = rotation
+
+    def render(self) -> bytes:
+        inner_bytes = self.inner.render()
+        self.import_resources(self.inner.resources)
+        w, h = self.box.width, self.box.height
+        iw, ih = self.inner.box.width, self.inner.box.height
+        if self.rotation == 90:
+            cm = b"0 1 -1 0 %g 0 cm" % w
+        elif self.rotation == 180:
+            cm = b"-1 0 0 -1 %g %g cm" % (iw, ih)
+        elif self.rotation == 270:
+            cm = b"0 -1 1 0 0 %g cm" % h
+        else:
+            cm = b""
+        return b"q " + cm + b" " + inner_bytes + b" Q"
+
+
+def _rotating_style(style, rotation: int):
+    """Copy of `style` whose stamps are drawn rotated to match the page."""
+    base = type(style)
+
+    class Rotating(base):
+        def create_stamp(self, writer, box, text_params):
+            if rotation in (90, 270):
+                inner_box = layout.BoxConstraints(width=box.height, height=box.width)
+            else:
+                inner_box = layout.BoxConstraints(width=box.width, height=box.height)
+            inner = base.create_stamp(self, writer, inner_box, text_params)
+            return _RotatedStamp(writer, inner, box, rotation)
+
+    rotated = object.__new__(Rotating)
+    rotated.__dict__.update(style.__dict__)
+    return rotated
+
+
+def build_stamp_style(req: SignRequest, box_w: float, box_h: float, n_lines: int):
+    """Build the appearance for a box of display size box_w x box_h points."""
+    margin = 2
+    image_path = req.image_path or DEFAULT_IMAGE
+    mode = req.appearance
+
+    def image():
+        img = Image.open(image_path)
+        if img.mode not in ("RGB", "RGBA", "L", "LA"):
+            img = img.convert("RGBA")
+        return PdfImage(img), img.width / max(img.height, 1)
+
+    if mode == APPEARANCE_IMAGE:
+        bg, _ = image()
+        return StaticStampStyle(
+            background=bg,
+            background_opacity=1.0,
+            border_width=0,
+            background_layout=layout.SimpleBoxLayoutRule(
+                x_align=layout.AxisAlignment.ALIGN_MID,
+                y_align=layout.AxisAlignment.ALIGN_MID,
+                margins=layout.Margins.uniform(margin),
+                inner_content_scaling=layout.InnerScaling.SHRINK_TO_FIT,
+            ),
+        )
+
+    # Font size from the box height; the layout additionally shrinks to fit width
+    inner_h = box_h - 2 * margin
+    font_size = max(4, min(14, int(inner_h / (n_lines * 1.25))))
+    text_style = TextBoxStyle(
+        font=GlyphAccumulatorFactory(font_path()),
+        font_size=font_size,
+        leading=int(round(font_size * 1.2)) or None,
+        border_width=0,
+    )
+
+    if mode == APPEARANCE_TEXT:
+        return TextStampStyle(
+            text_box_style=text_style,
+            border_width=0,
+            inner_content_layout=layout.SimpleBoxLayoutRule(
+                x_align=layout.AxisAlignment.ALIGN_MIN,
+                y_align=layout.AxisAlignment.ALIGN_MID,
+                margins=layout.Margins.uniform(margin),
+            ),
+        )
+
+    # image + text: image on the left, text on the right (like Acrobat)
+    bg, aspect = image()
+    img_w = min(inner_h * aspect, box_w * 0.45)
+    split = int(margin + img_w + 4)
+    return TextStampStyle(
+        text_box_style=text_style,
+        border_width=0,
+        background=bg,
+        background_opacity=1.0,
+        background_layout=layout.SimpleBoxLayoutRule(
+            x_align=layout.AxisAlignment.ALIGN_MID,
+            y_align=layout.AxisAlignment.ALIGN_MID,
+            margins=layout.Margins(left=margin, right=max(margin, int(box_w - split + 2)),
+                                   top=margin, bottom=margin),
+            inner_content_scaling=layout.InnerScaling.SHRINK_TO_FIT,
+        ),
+        inner_content_layout=layout.SimpleBoxLayoutRule(
+            x_align=layout.AxisAlignment.ALIGN_MIN,
+            y_align=layout.AxisAlignment.ALIGN_MID,
+            margins=layout.Margins(left=split, right=margin, top=margin, bottom=margin),
+        ),
+    )
+
+
+def _unique_field_name(reader: PdfFileReader) -> str:
+    existing = set()
+    try:
+        for name, _, _ in fields.enumerate_sig_fields(reader, filled_status=None):
+            existing.add(name)
+    except Exception:
+        pass
+    n = len(existing) + 1
+    while f"Signature{n}" in existing:
+        n += 1
+    return f"Signature{n}"
+
+
+def sign(req: SignRequest) -> None:
+    """Sign req.input_path into req.output_path. Raises on failure."""
+    entry = req.entry
+    pl = req.placement
+
+    with open(req.input_path, "rb") as inf:
+        data = inf.read()
+
+    writer = IncrementalPdfFileWriter(io.BytesIO(data), strict=False)
+    if writer.prev.encrypted:
+        raise RuntimeError("Encrypted PDF files are not supported")
+
+    session = tok.open_signing_session(entry, req.pin)
+    try:
+        if entry.locked:
+            entry = tok.resolve_locked(session, entry)
+        key_id = tok.find_private_key_id(session, entry)
+        signer = PKCS11Signer(
+            session,
+            signing_cert=entry.cert,
+            key_id=key_id,
+            ca_chain=entry.chain,
+            other_certs_to_pull=(),
+            use_raw_mechanism=tok.use_raw_mechanism(session, entry),
+        )
+        signer_name = entry.subject_name
+
+        rotation = pl.rotation % 360
+        box_w, box_h = abs(pl.x2 - pl.x1), abs(pl.y2 - pl.y1)
+        if rotation in (90, 270):
+            box_w, box_h = box_h, box_w  # size as seen on screen
+        text = stamp_text(signer_name, req)
+        style = build_stamp_style(req, box_w, box_h, text.count("\n") + 1)
+        if isinstance(style, TextStampStyle):
+            style = dataclasses.replace(style, stamp_text=text,
+                                        timestamp_format="%Y-%m-%d %H:%M:%S %z")
+        if rotation:
+            style = _rotating_style(style, rotation)
+
+        field_name = _unique_field_name(writer.prev)
+        meta = signers.PdfSignatureMetadata(
+            field_name=field_name,
+            md_algorithm="sha256",
+            subfilter=SigSeedSubFilter.PADES,
+            reason=req.reason or None,
+            location=req.location or None,
+            name=signer_name or None,
+        )
+        timestamper = None
+        if req.tsa_url:
+            from pyhanko.sign.timestamps.requests_client import HTTPTimeStamper
+            timestamper = HTTPTimeStamper(req.tsa_url, timeout=15)
+
+        box = (min(pl.x1, pl.x2), min(pl.y1, pl.y2), max(pl.x1, pl.x2), max(pl.y1, pl.y2))
+        pdf_signer = signers.PdfSigner(
+            meta,
+            signer=signer,
+            timestamper=timestamper,
+            stamp_style=style,
+            new_field_spec=fields.SigFieldSpec(
+                sig_field_name=field_name, on_page=pl.page, box=box,
+            ),
+        )
+        out = io.BytesIO()
+        pdf_signer.sign_pdf(writer, output=out,
+                            appearance_text_params={"signer": signer_name})
+    finally:
+        session.close()
+
+    # Write atomically so a failure never leaves a half-written file
+    tmp = req.output_path + ".part"
+    with open(tmp, "wb") as f:
+        f.write(out.getvalue())
+    os.replace(tmp, req.output_path)

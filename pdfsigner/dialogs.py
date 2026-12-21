@@ -1,0 +1,607 @@
+"""Sign dialog and preferences."""
+
+from __future__ import annotations
+
+import os
+import threading
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gio, GLib, Gtk
+
+from . import token as tok
+from .config import APPEARANCE_IMAGE, APPEARANCE_IMAGE_TEXT, APPEARANCE_TEXT, Config
+
+APPEARANCES = [
+    (APPEARANCE_IMAGE_TEXT, "Image and text"),
+    (APPEARANCE_IMAGE, "Image only"),
+    (APPEARANCE_TEXT, "Text only"),
+]
+
+
+def _filter(name: str, mimes=(), patterns=()) -> Gtk.FileFilter:
+    f = Gtk.FileFilter()
+    f.set_name(name)
+    for m in mimes:
+        f.add_mime_type(m)
+    for p in patterns:
+        f.add_pattern(p)
+    return f
+
+
+def _filters(*filters) -> Gio.ListStore:
+    store = Gio.ListStore.new(Gtk.FileFilter)
+    for f in filters:
+        store.append(f)
+    return store
+
+
+def show_error(parent, heading: str, body: str):
+    dlg = Adw.AlertDialog.new(heading, body)
+    dlg.add_response("ok", "OK")
+    dlg.present(parent)
+
+
+def friendly_error(exc: BaseException) -> str:
+    name = type(exc).__name__
+    messages = {
+        "PinIncorrect": "The PIN is incorrect. Note that the token locks after several wrong attempts.",
+        "PinLocked": "The PIN is locked. Unblock the token with its management software.",
+        "PinExpired": "The PIN has expired. Change it with the token's management software.",
+        "PinLenRange": "The PIN has an invalid length.",
+        "TokenNotPresent": "The token was removed. Plug it in and try again.",
+        "DeviceRemoved": "The token was removed. Plug it in and try again.",
+        "UserNotLoggedIn": "Login to the token failed. Check the PIN.",
+        "FunctionCancelled": "The operation was cancelled on the reader.",
+    }
+    if name in messages:
+        return messages[name]
+    text = str(exc) or name
+    return text
+
+
+class SignDialog(Adw.Dialog):
+    """Pick certificate, enter PIN, choose output file. Calls on_sign(entry, pin, out_path)."""
+
+    def __init__(self, config: Config, input_path: str, on_sign):
+        super().__init__(title="Sign Document", content_width=560)
+        self.config = config
+        self.on_sign = on_sign
+        self.entries: list[tok.CertEntry] = []
+        self.selected: tok.CertEntry | None = None
+        base, _ = os.path.splitext(input_path)
+        self.output_path = base + "-signed.pdf"
+
+        view = Adw.ToolbarView()
+        header = Adw.HeaderBar(show_end_title_buttons=False, show_start_title_buttons=False)
+        cancel = Gtk.Button(label="Cancel")
+        cancel.connect("clicked", lambda *_: self.close())
+        header.pack_start(cancel)
+        self.sign_btn = Gtk.Button(label="Sign", sensitive=False)
+        self.sign_btn.add_css_class("suggested-action")
+        self.sign_btn.connect("clicked", self._on_sign_clicked)
+        header.pack_end(self.sign_btn)
+        view.add_top_bar(header)
+
+        page = Adw.PreferencesPage()
+        view.set_content(page)
+        self.set_child(view)
+
+        # Certificates
+        self.cert_group = Adw.PreferencesGroup(title="Certificate")
+        refresh = Gtk.Button(icon_name="view-refresh-symbolic", valign=Gtk.Align.CENTER,
+                             tooltip_text="Rescan tokens")
+        refresh.add_css_class("flat")
+        refresh.connect("clicked", lambda *_: self.scan())
+        self.cert_group.set_header_suffix(refresh)
+        page.add(self.cert_group)
+        self.cert_rows: list[Gtk.Widget] = []
+
+        # PIN
+        auth = Adw.PreferencesGroup()
+        self.pin_row = Adw.PasswordEntryRow(title="PIN")
+        self.pin_row.connect("entry-activated", self._on_sign_clicked)
+        self.pin_row.connect("changed", lambda *_: self._update_sensitive())
+        auth.add(self.pin_row)
+        self.pin_hint = Gtk.Label(xalign=0, wrap=True, visible=False, margin_top=6)
+        self.pin_hint.add_css_class("dim-label")
+        auth.add(self.pin_hint)
+        page.add(auth)
+
+        # Details
+        details = Adw.PreferencesGroup(title="Details")
+        self.reason_row = Adw.EntryRow(title="Reason (optional)", text=config.reason)
+        self.location_row = Adw.EntryRow(title="Location (optional)", text=config.location)
+        details.add(self.reason_row)
+        details.add(self.location_row)
+        self.out_row = Adw.ActionRow(title="Save as", subtitle=self.output_path,
+                                     subtitle_lines=2)
+        change = Gtk.Button(label="Change…", valign=Gtk.Align.CENTER)
+        change.connect("clicked", self._on_change_output)
+        self.out_row.add_suffix(change)
+        details.add(self.out_row)
+        page.add(details)
+
+        self.scan()
+
+    # ----- token scanning --------------------------------------------------
+
+    def _set_cert_rows(self, rows):
+        for r in self.cert_rows:
+            self.cert_group.remove(r)
+        self.cert_rows = rows
+        for r in rows:
+            self.cert_group.add(r)
+
+    def scan(self):
+        spinner_row = Adw.ActionRow(title="Looking for tokens…")
+        spinner_row.add_prefix(Adw.Spinner())
+        self._set_cert_rows([spinner_row])
+        self.selected = None
+        self._update_sensitive()
+        modules = tok.detect_modules(self.config.custom_modules)
+
+        def work():
+            try:
+                entries, errors = tok.scan_all(modules)
+            except Exception as e:  # pragma: no cover - defensive
+                entries, errors = [], [repr(e)]
+            GLib.idle_add(self._scan_done, entries, errors, modules)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _scan_done(self, entries, errors, modules):
+        self.entries = entries
+        if not entries:
+            if not modules:
+                msg = ("No PKCS#11 driver found. Install your token's driver "
+                       "(e.g. the “opensc” package or the vendor's software), "
+                       "or add its .so module in Preferences.")
+            else:
+                msg = "No token with a certificate found. Plug in your USB token and press refresh."
+            row = Adw.ActionRow(title="No certificates", subtitle=msg, subtitle_lines=4)
+            row.add_prefix(Gtk.Image(icon_name="dialog-warning-symbolic"))
+            rows = [row]
+            if errors:
+                err = Adw.ActionRow(title="Driver errors", subtitle="\n".join(errors),
+                                    subtitle_lines=6, subtitle_selectable=True)
+                rows.append(err)
+            self._set_cert_rows(rows)
+            self._update_sensitive()
+            return False
+
+        rows, group, preselect = [], None, None
+        last = (self.config.last_module, self.config.last_token_serial, self.config.last_cert_id)
+        for e in entries:
+            if e.locked:
+                title = e.token_label
+                subtitle = "Certificates are shown after login — enter the PIN and sign"
+            else:
+                title = e.subject_name or e.cert_label or "Certificate"
+                bits = []
+                if e.issuer_name:
+                    bits.append(f"Issued by {e.issuer_name}")
+                if e.not_after:
+                    bits.append(f"valid until {e.not_after:%Y-%m-%d}")
+                bits.append(f"on {e.token_label}")
+                subtitle = ", ".join(bits)
+            row = Adw.ActionRow(title=GLib.markup_escape_text(title),
+                                subtitle=GLib.markup_escape_text(subtitle), subtitle_lines=2)
+            check = Gtk.CheckButton(valign=Gtk.Align.CENTER)
+            if group is None:
+                group = check
+            else:
+                check.set_group(group)
+            check.connect("toggled", self._on_cert_toggled, e)
+            row.add_prefix(check)
+            row.set_activatable_widget(check)
+            if e.expired:
+                tag = Gtk.Label(label="Expired", valign=Gtk.Align.CENTER)
+                tag.add_css_class("error")
+                row.add_suffix(tag)
+            elif e.non_repudiation:
+                tag = Gtk.Label(label="Signing", valign=Gtk.Align.CENTER,
+                                tooltip_text="Certificate intended for electronic signatures "
+                                             "(non-repudiation)")
+                tag.add_css_class("dim-label")
+                row.add_suffix(tag)
+            rows.append(row)
+            if e.key() == last:
+                preselect = check
+        self._set_cert_rows(rows)
+        (preselect or group).set_active(True)
+        self.pin_row.grab_focus()
+        return False
+
+    def _on_cert_toggled(self, check, entry):
+        if not check.get_active():
+            return
+        self.selected = entry
+        if entry.protected_auth:
+            self.pin_hint.set_label("This reader has a PIN pad: leave the PIN empty and "
+                                    "enter it on the reader when asked.")
+            self.pin_hint.set_visible(True)
+        else:
+            self.pin_hint.set_visible(False)
+        self._update_sensitive()
+
+    def _update_sensitive(self):
+        ok = self.selected is not None and (
+            bool(self.pin_row.get_text()) or self.selected.protected_auth)
+        self.sign_btn.set_sensitive(ok)
+
+    # ----- output -----------------------------------------------------------
+
+    def _on_change_output(self, *_):
+        dlg = Gtk.FileDialog(title="Save Signed PDF")
+        dlg.set_initial_folder(Gio.File.new_for_path(os.path.dirname(self.output_path)))
+        dlg.set_initial_name(os.path.basename(self.output_path))
+        dlg.set_filters(_filters(_filter("PDF documents", ["application/pdf"], ["*.pdf"])))
+
+        def done(d, res):
+            try:
+                f = d.save_finish(res)
+            except GLib.Error:
+                return
+            if f and f.get_path():
+                path = f.get_path()
+                if not path.lower().endswith(".pdf"):
+                    path += ".pdf"
+                self.output_path = path
+                self.out_row.set_subtitle(GLib.markup_escape_text(path))
+
+        dlg.save(self.get_root(), None, done)
+
+    def _on_sign_clicked(self, *_):
+        if not self.sign_btn.get_sensitive():
+            return
+        e = self.selected
+        self.config.reason = self.reason_row.get_text().strip()
+        self.config.location = self.location_row.get_text().strip()
+        if not e.locked:
+            self.config.last_module = e.module
+            self.config.last_token_serial = e.token_serial
+            self.config.last_cert_id = e.cert_id.hex()
+        self.config.save()
+        pin = self.pin_row.get_text() or None
+        out = self.output_path
+        self.close()
+        self.on_sign(e, pin, out)
+
+
+class PreferencesDialog(Adw.PreferencesDialog):
+    def __init__(self, config: Config, on_changed):
+        super().__init__(title="Preferences")
+        self.config = config
+        self.on_changed = on_changed
+
+        page = Adw.PreferencesPage(title="Signature", icon_name="document-edit-symbolic")
+        self.add(page)
+
+        look = Adw.PreferencesGroup(title="Appearance",
+                                    description="How the signature looks on the page")
+        page.add(look)
+        self.mode_row = Adw.ComboRow(title="Show",
+                                     model=Gtk.StringList.new([t for _, t in APPEARANCES]))
+        keys = [k for k, _ in APPEARANCES]
+        self.mode_row.set_selected(keys.index(config.appearance) if config.appearance in keys else 0)
+        self.mode_row.connect("notify::selected", self._on_mode)
+        look.add(self.mode_row)
+
+        self.image_row = Adw.ActionRow(title="Image")
+        self._update_image_subtitle()
+        choose = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
+        choose.connect("clicked", self._on_choose_image)
+        reset = Gtk.Button(icon_name="edit-undo-symbolic", valign=Gtk.Align.CENTER,
+                           tooltip_text="Use default image")
+        reset.add_css_class("flat")
+        reset.connect("clicked", self._on_reset_image)
+        self.image_row.add_suffix(choose)
+        self.image_row.add_suffix(reset)
+        look.add(self.image_row)
+
+        self.date_row = Adw.SwitchRow(title="Show date and time", active=config.show_date)
+        self.date_row.connect("notify::active", self._on_date)
+        look.add(self.date_row)
+
+        ts = Adw.PreferencesGroup(
+            title="Timestamp",
+            description="Optional RFC 3161 timestamp server. A trusted timestamp proves "
+                        "when the document was signed (e.g. http://time.certum.pl).")
+        page.add(ts)
+        self.tsa_row = Adw.EntryRow(title="Timestamp server URL", text=config.tsa_url,
+                                    show_apply_button=True)
+        self.tsa_row.connect("apply", self._on_tsa)
+        ts.add(self.tsa_row)
+
+        ver = Adw.PreferencesGroup(title="Verification",
+                                   description="How existing signatures are checked")
+        page.add(ver)
+        self.online_row = Adw.SwitchRow(
+            title="Online verification",
+            subtitle="Use the EU Trusted List (eIDAS) and check whether certificates were "
+                     "revoked. Contacts ec.europa.eu, the national trusted list publisher "
+                     "and the certificate issuer's OCSP/CRL servers.",
+            active=config.online_checks)
+        self.online_row.connect("notify::active", self._on_online)
+        ver.add(self.online_row)
+
+        tpage = Adw.PreferencesPage(title="Tokens", icon_name="security-high-symbolic")
+        self.add(tpage)
+        self.mod_group = Adw.PreferencesGroup(
+            title="PKCS#11 drivers",
+            description="Drivers (.so modules) used to talk to USB tokens and smart cards. "
+                        "Common ones are detected automatically; add your vendor's module "
+                        "if your token is not found.")
+        add = Gtk.Button(icon_name="list-add-symbolic", valign=Gtk.Align.CENTER,
+                         tooltip_text="Add driver module")
+        add.add_css_class("flat")
+        add.connect("clicked", self._on_add_module)
+        self.mod_group.set_header_suffix(add)
+        tpage.add(self.mod_group)
+        self._mod_rows = []
+        self._fill_modules()
+
+    def _changed(self):
+        self.config.save()
+        self.on_changed()
+
+    def _update_image_subtitle(self):
+        self.image_row.set_subtitle(
+            GLib.markup_escape_text(self.config.image_path or "Default (blue “Signed” seal)"))
+        self.image_row.set_sensitive(self.config.appearance != APPEARANCE_TEXT)
+
+    def _on_mode(self, row, _):
+        self.config.appearance = APPEARANCES[row.get_selected()][0]
+        self._update_image_subtitle()
+        self._changed()
+
+    def _on_date(self, row, _):
+        self.config.show_date = row.get_active()
+        self._changed()
+
+    def _on_online(self, row, _):
+        self.config.online_checks = row.get_active()
+        self._changed()
+
+    def _on_tsa(self, row):
+        self.config.tsa_url = row.get_text().strip()
+        self._changed()
+
+    def _on_choose_image(self, *_):
+        dlg = Gtk.FileDialog(title="Choose Signature Image")
+        dlg.set_filters(_filters(_filter("Images", ["image/png", "image/jpeg"],
+                                         ["*.png", "*.jpg", "*.jpeg"])))
+
+        def done(d, res):
+            try:
+                f = d.open_finish(res)
+            except GLib.Error:
+                return
+            if f and f.get_path():
+                try:
+                    from PIL import Image
+                    Image.open(f.get_path()).verify()
+                except Exception as e:
+                    show_error(self, "Unsupported image", str(e))
+                    return
+                self.config.image_path = f.get_path()
+                self._update_image_subtitle()
+                self._changed()
+
+        dlg.open(self.get_root(), None, done)
+
+    def _on_reset_image(self, *_):
+        self.config.image_path = ""
+        self._update_image_subtitle()
+        self._changed()
+
+    def _fill_modules(self):
+        for r in self._mod_rows:
+            self.mod_group.remove(r)
+        self._mod_rows = []
+        detected = tok.detect_modules(self.config.custom_modules)
+        if not detected:
+            row = Adw.ActionRow(title="No drivers found",
+                                subtitle="Install OpenSC (sudo apt install opensc) or your "
+                                         "token vendor's software.", subtitle_lines=3)
+            self.mod_group.add(row)
+            self._mod_rows.append(row)
+        for path in detected:
+            custom = path in self.config.custom_modules
+            row = Adw.ActionRow(title=os.path.basename(path),
+                                subtitle=GLib.markup_escape_text(
+                                    path + ("" if custom else "  (auto-detected)")))
+            if custom:
+                rm = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER,
+                                tooltip_text="Remove")
+                rm.add_css_class("flat")
+                rm.connect("clicked", self._on_remove_module, path)
+                row.add_suffix(rm)
+            self.mod_group.add(row)
+            self._mod_rows.append(row)
+
+    def _on_add_module(self, *_):
+        dlg = Gtk.FileDialog(title="Choose PKCS#11 Module")
+        dlg.set_initial_folder(Gio.File.new_for_path("/usr/lib"))
+        dlg.set_filters(_filters(_filter("PKCS#11 modules", patterns=["*.so", "*.so.*"])))
+
+        def done(d, res):
+            try:
+                f = d.open_finish(res)
+            except GLib.Error:
+                return
+            path = f.get_path() if f else None
+            if path and path not in self.config.custom_modules:
+                self.config.custom_modules.append(path)
+                self._fill_modules()
+                self._changed()
+
+        dlg.open(self.get_root(), None, done)
+
+    def _on_remove_module(self, _btn, path):
+        if path in self.config.custom_modules:
+            self.config.custom_modules.remove(path)
+            self._fill_modules()
+            self._changed()
+
+
+_VERDICT_ICON = {
+    "ok": ("object-select-symbolic", "success"),
+    "warning": ("dialog-warning-symbolic", "warning"),
+    "error": ("dialog-error-symbolic", "error"),
+}
+
+
+def _prop_row(title: str, value: str, lines: int = 0) -> Adw.ActionRow:
+    row = Adw.ActionRow(title=GLib.markup_escape_text(title),
+                        subtitle=GLib.markup_escape_text(value),
+                        subtitle_selectable=True, subtitle_lines=lines)
+    row.add_css_class("property")
+    return row
+
+
+def _fmt_time(dt) -> str:
+    if dt is None:
+        return "Unknown"
+    try:
+        return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+    except Exception:
+        return str(dt)
+
+
+class SignaturesDialog(Adw.Dialog):
+    """Lists signatures in a PDF with validation details.
+
+    on_show(page, rect) is called for “Show on page”."""
+
+    def __init__(self, path: str, on_show, online: bool = False):
+        super().__init__(title="Signatures", content_width=640, content_height=720)
+        self.on_show = on_show
+        view = Adw.ToolbarView()
+        view.add_top_bar(Adw.HeaderBar())
+        self.stack = Gtk.Stack()
+        loading = Adw.StatusPage(
+            title="Checking signatures…",
+            description=("Downloading the EU Trusted List and checking revocation status"
+                         if online else ""))
+        loading.set_child(Adw.Spinner(width_request=32, height_request=32))
+        self.stack.add_named(loading, "loading")
+        self.page = Adw.PreferencesPage()
+        self.stack.add_named(self.page, "list")
+        view.set_content(self.stack)
+        self.set_child(view)
+
+        def work():
+            from . import verify
+            try:
+                result, err = verify.inspect(path, online=online), None
+            except Exception as e:
+                result, err = None, e
+            GLib.idle_add(self._done, result, err)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _done(self, result, err):
+        if err is not None:
+            self.stack.add_named(Adw.StatusPage(icon_name="dialog-error-symbolic",
+                                                title="Cannot read signatures",
+                                                description=GLib.markup_escape_text(str(err))),
+                                 "error")
+            self.stack.set_visible_child_name("error")
+            return False
+        sigs = result.signatures
+        if not sigs:
+            self.stack.add_named(Adw.StatusPage(icon_name="document-edit-symbolic",
+                                                title="No signatures",
+                                                description="This document isn't signed."),
+                                 "empty")
+            self.stack.set_visible_child_name("empty")
+            return False
+
+        for n, s in enumerate(sigs, 1):
+            self.page.add(self._group(n, s))
+        if result.online:
+            text = ("Checked online: trust is based on the EU Trusted List and this "
+                    "computer's root certificates; revocation was checked with the "
+                    "issuers' OCSP/CRL services.")
+            if result.trusted_list:
+                text += " " + result.trusted_list
+        else:
+            text = ("Checked offline: certificate revocation (OCSP/CRL) is not checked, and "
+                    "trust is based on this computer's root certificates. Turn on online "
+                    "verification in Preferences to use the EU Trusted List.")
+        note = Adw.PreferencesGroup(description=GLib.markup_escape_text(text))
+        self.page.add(note)
+        self.stack.set_visible_child_name("list")
+        return False
+
+    def _group(self, n: int, s) -> Adw.PreferencesGroup:
+        kind = "Document timestamp" if s.kind == "timestamp" else "Signature"
+        g = Adw.PreferencesGroup(
+            title=GLib.markup_escape_text(f"{n}. {s.signer or kind}"),
+            description=GLib.markup_escape_text(s.headline))
+
+        suffix = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        icon_name, css = _VERDICT_ICON.get(s.verdict, _VERDICT_ICON["warning"])
+        icon = Gtk.Image(icon_name=icon_name, pixel_size=20, tooltip_text=s.headline)
+        icon.add_css_class(css)
+        suffix.append(icon)
+        if s.page is not None and s.rect:
+            x0, y0, x1, y1 = s.rect
+            visible = (x1 - x0) > 1 and (y1 - y0) > 1
+            btn = Gtk.Button(label="Show on page" if visible else f"Page {s.page + 1}",
+                             tooltip_text=f"Page {s.page + 1}")
+            btn.add_css_class("flat")
+            btn.connect("clicked", lambda *_: (self.close(), self.on_show(s.page, s.rect)))
+            suffix.append(btn)
+        g.set_header_suffix(suffix)
+
+        when = _fmt_time(s.signing_time)
+        if s.time_source:
+            when += f"  ({s.time_source})"
+        g.add(_prop_row("Signed" if s.kind == "signature" else "Timestamp", when))
+        for title, value in (("Reason", s.reason), ("Location", s.location),
+                             ("Contact", s.contact)):
+            if value:
+                g.add(_prop_row(title, value))
+        if s.integrity:
+            g.add(_prop_row("Integrity", s.integrity, 3))
+        if s.changes:
+            g.add(_prop_row("Changes after signing", s.changes, 3))
+        if s.trust:
+            g.add(_prop_row("Signer identity", s.trust, 4))
+        if s.qualification:
+            g.add(_prop_row("Qualification (eIDAS)", s.qualification, 4))
+        if s.revocation:
+            g.add(_prop_row("Revocation", s.revocation, 4))
+        if s.timestamp and s.kind == "signature":
+            g.add(_prop_row("Timestamp", s.timestamp, 2))
+        if s.error:
+            g.add(_prop_row("Problem", s.error, 3))
+
+        if s.cert:
+            c = s.cert
+            exp = Adw.ExpanderRow(title="Certificate",
+                                  subtitle=GLib.markup_escape_text(
+                                      f"Valid {c.not_before:%Y-%m-%d} – {c.not_after:%Y-%m-%d}"))
+            rows = [
+                ("Subject", c.subject),
+                ("Issuer", c.issuer),
+                ("Serial number", c.serial),
+                ("Valid from", _fmt_time(c.not_before)),
+                ("Valid until", _fmt_time(c.not_after)),
+                ("Public key", c.key),
+                ("Key usage", ", ".join(c.key_usage) or "Not restricted"),
+                ("SHA-256 fingerprint", c.sha256),
+            ]
+            if s.md_algorithm:
+                rows.append(("Digest algorithm", s.md_algorithm))
+            if s.chain:
+                rows.append(("Other embedded certificates", "\n".join(s.chain)))
+            for title, value in rows:
+                exp.add_row(_prop_row(title, value, 6))
+            g.add(exp)
+        return g
