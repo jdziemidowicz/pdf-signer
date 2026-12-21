@@ -1,0 +1,124 @@
+# AGENTS.md
+
+Notes for coding agents working on this repository. User-facing documentation
+is in `README.md`.
+
+## What this is
+
+PDF Signer is a small native Linux app (GTK 4 + libadwaita, PyGObject) that
+signs PDFs with a certificate on a USB token or smart card over PKCS#11 and
+places a visible stamp (image and/or text) on the page. It also shows details
+of signatures already in a document. Signing is the product: do not add
+general PDF editing features.
+
+## Layout
+
+| File | Purpose |
+| --- | --- |
+| `pdfsigner/app.py` | `SignerApp` (Adw.Application) and `MainWindow`: header bar, banner, page viewer, actions and shortcuts, signing in a worker thread |
+| `pdfsigner/viewer.py` | `PageView`, a custom Gtk.Widget that renders a page with PyMuPDF and handles placing, moving and resizing the signature box |
+| `pdfsigner/dialogs.py` | `SignDialog` (choose certificate, PIN, output), `PreferencesDialog`, `SignaturesDialog` (validation details) |
+| `pdfsigner/signing.py` | Builds the stamp style and signs with pyHanko (`sign(SignRequest)`) |
+| `pdfsigner/token.py` | PKCS#11 module discovery, token and certificate scanning, login, key lookup |
+| `pdfsigner/opensc_fix.py` | Workaround for OpenSC's CardOS 5.3 PIN directory bug (see below) |
+| `pdfsigner/verify.py` | Validates existing signatures; optional EU Trusted List, qualification and OCSP/CRL checks |
+| `pdfsigner/config.py` | `Config` dataclass stored as JSON in `~/.config/pdf-signer/config.json` |
+| `pdfsigner/data/` | Default stamp image and app icon |
+| `install.sh`, `run.sh`, `pdf-signer.desktop` | Per-user install, development launcher, desktop entry |
+
+## Environment
+
+- Python 3 with the *system* PyGObject (`gi`), GTK 4 and libadwaita. The venv
+  must be created with `--system-site-packages`; `gi` is not installed from
+  pip.
+- Python dependencies are in `requirements.txt`: pyHanko with the `pkcs11`,
+  `image-support`, `opentype` and `etsi` extras, plus PyMuPDF (imported as
+  `pymupdf`). The `etsi` extra (xsdata, signxml) is needed to parse EU trusted
+  lists; aiohttp is used to fetch them.
+- Run from the tree: `./run.sh [file.pdf]` (creates `.venv` on first use) or
+  `.venv/bin/python -m pdfsigner [file.pdf]`.
+- `PDF_SIGNER_LOG=debug` (or `info`) turns on logging.
+
+## Testing
+
+There is no automated test suite. Verify changes by running the code:
+
+- **Without hardware:** use SoftHSM2 (`libsofthsm2.so`) with a test token, a
+  key pair and a self-signed certificate imported with the same CKA_ID. Call
+  `token.scan_all([...module path...])`, then `signing.sign(SignRequest(...))`,
+  then `verify.inspect(path, online=False)`. Cover a rotated page, a document
+  that is already signed, a wrong PIN (must raise and leave no output file)
+  and a token without `CKM_SHA256_RSA_PKCS` (raw mechanism path).
+- **UI:** drive the app from a script with `GLib.timeout_add` steps and take
+  window screenshots. Under GNOME Wayland set `GDK_BACKEND=x11` to get an X11
+  window id for `import -window`.
+- **Online verification:** needs network access and a document signed with an
+  EU qualified certificate. A test signed with a self-signed certificate must
+  still end up as "signer identity not verified".
+- Byte-compile at least: `.venv/bin/python -m py_compile pdfsigner/*.py`.
+
+## Pitfalls (read before changing the related code)
+
+- **PyGObject boxed structs:** never chain `Graphene.Rect().init(...)` or
+  `Gsk.RoundedRect().init_from_rect(...)`. The returned wrapper doesn't keep
+  the temporary alive, so GTK reads freed memory. The result is garbage
+  render-node bounds, pixman "Invalid rectangle" errors and a window that
+  stops redrawing and scrolling. Use the `_rect`, `_rounded` and `_point`
+  helpers in `viewer.py`.
+- **Font widths:** pyHanko writes glyph widths in font units, which is only
+  right for fonts with 1000 units per em. `signing.font_path()` converts
+  DejaVu Sans to 1000 upm with fontTools and caches the result in
+  `~/.cache/pdf-signer/`. Keep that conversion when changing fonts, or the
+  stamp text comes out widely spaced.
+- **Raw RSA mechanism:** some cards (e.g. CardOS 5.3) don't support
+  `CKM_SHA256_RSA_PKCS`. `token.use_raw_mechanism()` detects this, and the
+  signer then hashes on the host and signs with `CKM_RSA_PKCS`.
+- **OpenSC and CardOS 5.3:** OpenSC 0.27 treats status 6282 on record reads of
+  the AODF (PIN directory) as an error, so the token reports no user PIN
+  (`CKR_USER_PIN_NOT_INITIALIZED`). `opensc_fix` points `OPENSC_CONF` at a
+  private config with file caching, fills the cache from `opensc-tool -f`
+  output and reinitialises the module. `setup_environment()` must run before
+  any PKCS#11 module is loaded; `token.py` calls it on import.
+- **Rotated pages:** placements are made in displayed coordinates and
+  converted with the page's derotation and transformation matrices. The stamp
+  is wrapped in a rotation matrix so it reads upright (see `_RotatedStamp` and
+  `_rotating_style` in `signing.py`).
+- **pyhanko-certvalidator and EU trusted lists:** trusted lists make issuing
+  CAs, which aren't self-signed, into trust anchors. certvalidator then fails
+  to build the path for CRL and OCSP responses signed by such an anchor.
+  `verify._patch_non_root_anchor_revocation()` fixes this; without it,
+  revocation of EU qualified certificates always comes back "could not be
+  checked". Re-check whether it is still needed when upgrading pyHanko.
+- **Qualification:** pyHanko only assesses qualification in its AdES
+  validation flow, so `verify.py` calls `QualificationAssessor` on the
+  validation path itself.
+- **Noise:** `verify.py` silences pyHanko's validation and diff-analysis
+  loggers (they log tracebacks for normal outcomes such as untrusted
+  certificates). `__init__.py` filters the `cryptography` DSA deprecation
+  warning that pyHanko triggers. Keep those filters narrow.
+- GTK 4.24 on Wayland prints `gdk_frame_timings_presented()` warnings. They
+  come from GTK, not this code.
+
+## Conventions
+
+- Long or blocking work (token scans, signing, validation, network) runs in a
+  `threading.Thread`, and results go back to the UI with `GLib.idle_add`.
+  Never touch widgets from a worker thread.
+- Output files are written to `<name>.part` and moved into place with
+  `os.replace`; a failed signing must not leave a partial file.
+- Signatures are added as incremental updates, so existing signatures stay
+  valid.
+- UI text is plain English, in sentence case, and says what happened and what
+  to do. Map exceptions to readable messages in `dialogs.friendly_error`.
+- New settings go into `Config` with a default, so old config files still
+  load.
+
+## Privacy
+
+- Never commit PDFs (`.gitignore` excludes `*.pdf`). Real signed documents
+  contain the signer's certificate, and Polish qualified certificates carry
+  the PESEL number (`PNOPL-…`) in the subject.
+- Don't send certificate subjects, document contents or personal data to
+  outside services. Online verification may only contact the EU trusted list
+  publishers and the OCSP, CRL and timestamp URLs named in the certificates
+  or configured by the user.
