@@ -88,6 +88,10 @@ There is no automated test suite. Verify changes by running the code:
 - **Raw RSA mechanism:** some cards (e.g. CardOS 5.3) don't support
   `CKM_SHA256_RSA_PKCS`. `token.use_raw_mechanism()` detects this, and the
   signer then hashes on the host and signs with `CKM_RSA_PKCS`.
+  The same cards offer RSA-PSS only as raw `CKM_RSA_PKCS_PSS`, which pyHanko
+  refuses, so `signing._PssSigner` hashes on the host for that case
+  (`token.pss_raw_mechanism()` decides). PSS uses SHA-256, MGF1-SHA-256 and a
+  32-byte salt (`signing._PSS_SHA256`).
 - **OpenSC and CardOS 5.3:** OpenSC 0.27 treats status 6282 on record reads of
   the AODF (PIN directory) as an error, so the token reports no user PIN
   (`CKR_USER_PIN_NOT_INITIALIZED`). `opensc_fix` points `OPENSC_CONF` at a

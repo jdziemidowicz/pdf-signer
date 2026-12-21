@@ -485,3 +485,23 @@ def use_raw_mechanism(session, entry: CertEntry) -> bool:
     else:
         return False
     return combined not in mechs and raw in mechs
+
+
+def pss_raw_mechanism(session) -> bool:
+    """For RSA-PSS: False if the token can hash and sign in one step
+    (CKM_SHA256_RSA_PKCS_PSS), True if the digest must be computed on the host
+    (only CKM_RSA_PKCS_PSS, e.g. CardOS via OpenSC). Raises if it can't do
+    RSA-PSS at all."""
+    from pkcs11 import Mechanism
+
+    try:
+        mechs = session.token.slot.get_mechanisms()
+    except Exception as e:
+        log.info("cannot query mechanisms: %r", e)
+        return False
+    if Mechanism.SHA256_RSA_PKCS_PSS in mechs:
+        return False
+    if Mechanism.RSA_PKCS_PSS in mechs:
+        return True
+    raise RuntimeError("This token can't sign with RSA-PSS. "
+                       "Turn off “Use RSA-PSS” and sign again.")

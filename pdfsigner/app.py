@@ -352,7 +352,7 @@ class MainWindow(Adw.ApplicationWindow):
             return
         SignDialog(self.config, self._do_sign, self.scanner).present(self)
 
-    def _do_sign(self, entry, pin, remember=False, pin_saved=False):
+    def _do_sign(self, entry, pin, remember=False, pin_saved=False, pss=False):
         # Sign the open file in place: the input is read fully before writing,
         # and the result replaces it only once signing has succeeded.
         c = self.config
@@ -360,7 +360,7 @@ class MainWindow(Adw.ApplicationWindow):
             input_path=self.path, output_path=self.path, entry=entry, pin=pin,
             placement=self.view.placement(), appearance=c.appearance,
             image_path=c.image_path, show_date=c.show_date,
-            tsa_url=c.tsa_url, ltv=c.ltv)
+            tsa_url=c.tsa_url, ltv=c.ltv, pss=pss)
         self.busy = True
         self.stack.set_visible_child_name("busy")
         self._update_ui()

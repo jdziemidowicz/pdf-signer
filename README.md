@@ -6,6 +6,8 @@ smart card**, with a visible stamp (signer name, date and your image) on the pag
 much like "Sign with certificate" in Adobe Acrobat Reader.
 
 - PAdES signatures (`ETSI.CAdES.detached`, SHA-256), valid in Acrobat/Reader.
+  RSA keys sign with PKCS#1 v1.5; turn on **Use RSA-PSS** in the signing
+  dialog for RSA-PSS (for that signing only).
 - Keys stay on the token. Signing goes through the token's PKCS#11 driver.
 - Visible signature: image and text, image only, or text only, with your own
   PNG/JPEG image (without one, the stamp shows text only). Names with diacritics (ą, ł, ż…) work.

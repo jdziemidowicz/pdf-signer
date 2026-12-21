@@ -124,7 +124,7 @@ class TokenScanner:
 
 class SignDialog(Adw.Dialog):
     """Pick certificate and enter PIN; the open file is then signed in place.
-    Calls on_sign(entry, pin, remember, pin_saved):
+    Calls on_sign(entry, pin, remember, pin_saved, pss):
     `remember` asks to keep the PIN in the keyring after a successful signing
     (False: forget it), `pin_saved` says the PIN came from the keyring."""
 
@@ -182,6 +182,11 @@ class SignDialog(Adw.Dialog):
             title="Remember PIN", subtitle="Kept in your keyring (Passwords and Keys)",
             active=config.remember_pin, visible=pinstore.available())
         auth.add(self.remember_row)
+        # Not saved: RSA PKCS#1 v1.5 stays the default for every signing.
+        self.pss_row = Adw.SwitchRow(
+            title="Use RSA-PSS",
+            subtitle="Newer RSA padding. Leave off unless RSA-PSS is required")
+        auth.add(self.pss_row)
         self.pin_hint = Gtk.Label(xalign=0, wrap=True, visible=False, margin_top=6)
         self.pin_hint.add_css_class("dim-label")
         auth.add(self.pin_hint)
@@ -290,6 +295,8 @@ class SignDialog(Adw.Dialog):
         if self._pin_saved:  # don't carry one token's saved PIN over to another
             self._set_pin("", saved=False)
         self.remember_row.set_visible(pinstore.available() and not entry.protected_auth)
+        # RSA-PSS only applies to RSA keys (a locked token's key is not known yet)
+        self.pss_row.set_visible(entry.cert is None or entry.cert.public_key.algorithm == "rsa")
         if entry.protected_auth:
             self.pin_hint.set_label("This reader has a PIN pad: leave the PIN empty and "
                                     "enter it on the reader when asked.")
@@ -347,7 +354,8 @@ class SignDialog(Adw.Dialog):
         self.config.save()
         pin = self.pin_row.get_text() or None
         self.close()
-        self.on_sign(e, pin, remember, self._pin_saved)
+        pss = self.pss_row.get_visible() and self.pss_row.get_active()
+        self.on_sign(e, pin, remember, self._pin_saved, pss)
 
 
 class PreferencesDialog(Adw.PreferencesDialog):

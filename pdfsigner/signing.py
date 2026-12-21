@@ -9,6 +9,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from asn1crypto import algos
 from PIL import Image
 from pyhanko.pdf_utils import layout
 from pyhanko.pdf_utils.content import AppearanceContent
@@ -19,7 +20,7 @@ from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.pdf_utils.text import TextBoxStyle
 from pyhanko.sign import fields, signers
 from pyhanko.sign.fields import SigSeedSubFilter
-from pyhanko.sign.pkcs11 import PKCS11Signer
+from pyhanko.sign.pkcs11 import PKCS11Signer, _hash_fully
 from pyhanko.stamp import StaticStampStyle, TextStampStyle
 
 from . import token as tok
@@ -119,6 +120,41 @@ class SignRequest:
     show_date: bool = True
     tsa_url: str = ""
     ltv: bool = True  # embed long-term validation data (needs network)
+    pss: bool = False  # RSA-PSS instead of RSA PKCS#1 v1.5
+
+
+# RSA-PSS with SHA-256, MGF1 with SHA-256 and a 32-byte salt (the hash length,
+# as ETSI TS 119 312 recommends; pyHanko would pick the longest possible salt)
+_PSS_SHA256 = algos.SignedDigestAlgorithm({
+    "algorithm": "rsassa_pss",
+    "parameters": algos.RSASSAPSSParams({
+        "hash_algorithm": {"algorithm": "sha256"},
+        "mask_gen_algorithm": {"algorithm": "mgf1", "parameters": {"algorithm": "sha256"}},
+        "salt_length": 32,
+        "trailer_field": "trailer_field_bc",
+    }),
+})
+
+
+class _PssSigner(PKCS11Signer):
+    """PKCS11Signer that can also do RSA-PSS on tokens with only the raw
+    CKM_RSA_PKCS_PSS mechanism (pyHanko refuses raw PSS): the digest is
+    computed on the host and the token pads and signs it."""
+
+    def _select_pkcs11_signing_params(self, digest_algorithm, sign_kwargs):
+        if not self.use_raw_mechanism:
+            return super()._select_pkcs11_signing_params(digest_algorithm, sign_kwargs)
+        from pkcs11 import Mechanism
+        from pyhanko.sign.pkcs11 import select_pkcs11_signing_params
+
+        digest_algorithm = digest_algorithm.lower()
+        spec = select_pkcs11_signing_params(
+            self.get_signature_mechanism_for_digest(digest_algorithm),
+            digest_algorithm, use_raw_mechanism=False, sign_kwargs=sign_kwargs)
+        # same PSS parameters (hash, MGF1, salt length), over a precomputed digest
+        return dataclasses.replace(
+            spec, sign_kwargs={**spec.sign_kwargs, "mechanism": Mechanism.RSA_PKCS_PSS},
+            pre_sign_transform=_hash_fully(digest_algorithm, wrap_digest_info=False))
 
 
 def _esc(s: str) -> str:
@@ -296,13 +332,21 @@ def sign(req: SignRequest) -> list[str]:
         if entry.locked:
             entry = tok.resolve_locked(session, entry)
         key_id = tok.find_private_key_id(session, entry)
-        signer = PKCS11Signer(
+        if req.pss:
+            if entry.cert.public_key.algorithm != "rsa":
+                raise RuntimeError("RSA-PSS needs an RSA key, and this certificate has "
+                                   "another key type. Turn off “Use RSA-PSS” and sign again.")
+            signer_cls, raw = _PssSigner, tok.pss_raw_mechanism(session)
+        else:
+            signer_cls, raw = PKCS11Signer, tok.use_raw_mechanism(session, entry)
+        signer = signer_cls(
             session,
             signing_cert=entry.cert,
             key_id=key_id,
             ca_chain=entry.chain,
             other_certs_to_pull=(),
-            use_raw_mechanism=tok.use_raw_mechanism(session, entry),
+            use_raw_mechanism=raw,
+            signature_mechanism=_PSS_SHA256 if req.pss else None,
         )
         signer_name = entry.subject_name
 
