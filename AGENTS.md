@@ -131,6 +131,13 @@ There is no automated test suite. Verify changes by running the code:
   coverage and "modified". `verify._patch_linearized_coverage()` accepts it
   when the signed bytes end exactly at the end of a later revision, and
   compares changes against that revision. Real changes are still reported.
+- **Skipped object numbers:** pyHanko skips one object number in every
+  revision it writes, and its diff analysis only accepts new objects numbered
+  at or above the old `/Size`. Tools that fill the gaps (e.g. `pdfsig`) then
+  made earlier signatures look "modified".
+  `verify._patch_skipped_object_numbers()` accepts numbers that were never
+  defined, freed or referred to. Keep the "referred to" check: defining an
+  object that signed content already points to changes that content.
 - **Long-term validation:** `verify.ltv_context_factory()` builds contexts
   that trust the EU Trusted List *and* the system roots (via
   `AnyTrustManager`), because the signer and the TSA may be anchored

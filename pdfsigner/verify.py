@@ -132,6 +132,47 @@ def _patch_linearized_coverage():
 _patch_linearized_coverage()
 
 
+def _patch_skipped_object_numbers():
+    """Don't report a document as modified because a later signature uses
+    object numbers that earlier revisions skipped.
+
+    pyHanko leaves one object number unused in every revision it writes.
+    Other signing tools (e.g. poppler's pdfsig) give such free numbers to the
+    objects they add, which is allowed. When comparing revisions, though,
+    pyHanko only accepts an object as new if its number is at or above the
+    old revision's /Size, so it can't explain the new signature field and
+    reports a suspicious modification.
+
+    Fix: also accept a number below /Size if no revision so far has defined
+    or freed it, and nothing in the old revision refers to it. The last
+    condition matters: a reference to a missing object means null, so
+    defining that object later would change the signed content.
+    """
+    from pyhanko.pdf_utils.reader import HistoricalResolver
+
+    original = HistoricalResolver.is_ref_unassignable
+    if getattr(original, "_pdfsigner_patched", False):
+        return
+
+    def is_ref_unassignable(self, ref):
+        if original(self, ref):
+            return True
+        xrefs = self.reader.xrefs
+        for rev in range(self.revision + 1):
+            if ref.idnum in xrefs.get_xref_data(rev).freed:
+                return False
+            if any(r.idnum == ref.idnum
+                   for r in xrefs.explicit_refs_in_revision(rev)):
+                return False
+        return not self._get_usages_of_ref(ref)
+
+    is_ref_unassignable._pdfsigner_patched = True
+    HistoricalResolver.is_ref_unassignable = is_ref_unassignable
+
+
+_patch_skipped_object_numbers()
+
+
 # ----- Network guard -------------------------------------------------------------
 
 class BlockedAddress(OSError):
