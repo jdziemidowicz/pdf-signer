@@ -272,6 +272,24 @@ def _read_certs(session) -> list[tuple[x509.Certificate, bytes, str]]:
     return certs
 
 
+def _issuer_chain(cert: x509.Certificate, cas: list[x509.Certificate]) -> list[x509.Certificate]:
+    """The CA certificates (from `cas`) that issued `cert`, its issuer's issuer
+    and so on, so a signature carries only its own chain and not unrelated
+    certificates that happen to be on the token."""
+    chain, cur, seen = [], cert, {cert.dump()}
+    while cur.self_signed == "no":
+        cands = [c for c in cas if c.subject == cur.issuer and c.dump() not in seen]
+        aki = cur.authority_key_identifier
+        if aki and len(cands) > 1:  # several CAs with that name (key rollover)
+            cands = [c for c in cands if c.key_identifier == aki] or cands
+        if not cands:
+            break
+        cur = cands[0]
+        chain.append(cur)
+        seen.add(cur.dump())
+    return chain
+
+
 def _entries_from_certs(base: dict, certs) -> list[CertEntry]:
     ca_certs = [c for c, _, _ in certs if _is_ca(c)]
     # Signing candidates are end-entity certs; if a token holds only CA-flagged
@@ -286,7 +304,7 @@ def _entries_from_certs(base: dict, certs) -> list[CertEntry]:
             continue
         seen.add(dedup)
         entries.append(CertEntry(**base, cert=cert, cert_id=cid, cert_label=label,
-                                 chain=ca_certs))
+                                 chain=_issuer_chain(cert, ca_certs)))
     return entries
 
 

@@ -132,6 +132,15 @@ There is no automated test suite. Verify changes by running the code:
   HTTP sessions when its `asyncio.run` ends. `signing.sign()` calls
   `verify.check_ltv()` before embedding, so an untrusted certificate or a
   network problem gives a signature without LTV plus a note, not a failure.
+  `check_ltv()` also returns the intermediate CAs of the validated path;
+  they go into the CMS so the signature carries its chain (cards usually
+  hold only the signer certificate). Without LTV nothing is fetched.
+- **Certificates in the CMS:** pyHanko adds the signing certificate to a
+  set of ASN.1 objects that already contains it, so it ended up twice.
+  `signing._Signer` (also the base of `_PssSigner`) leaves it out of
+  `cert_registry`. `/Prop_Build` names the app and version. A certificate's
+  `chain` holds only its issuers found on the token (`token._issuer_chain`),
+  not every CA certificate stored there.
 - **Qualification:** pyHanko only assesses qualification in its AdES
   validation flow, so `verify.py` calls `QualificationAssessor` on the
   validation path itself.

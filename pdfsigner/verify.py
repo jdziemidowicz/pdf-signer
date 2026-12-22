@@ -317,19 +317,26 @@ class _TSAProblem(Exception):
     pass
 
 
-def check_ltv(make_context, cert: x509.Certificate, chain=(), timestamper=None) -> str | None:
+def check_ltv(make_context, cert: x509.Certificate, chain=(), timestamper=None
+              ) -> tuple[str | None, list[x509.Certificate]]:
     """Validate `cert` (and the timestamp server's certificate) online the way
-    LTV embedding will. Returns None if it works, otherwise a short explanation."""
+    LTV embedding will. Returns (problem, intermediates): problem is None if it
+    works, otherwise a short explanation; intermediates are the CA
+    certificates between `cert` and its root (not the root itself)."""
     from pyhanko_certvalidator import CertificateValidator
     from pyhanko_certvalidator.errors import PathBuildingError
 
     vc = make_context()
+    intermediates: list[x509.Certificate] = []
 
     async def run():
         try:
             v = CertificateValidator(cert, intermediate_certs=list(chain),
                                      validation_context=vc)
-            await v.async_validate_usage(signing_key_usage(cert))
+            path = await v.async_validate_usage(signing_key_usage(cert))
+            intermediates.extend(
+                c for c in path.iter_certs(include_root=True)
+                if c.dump() != cert.dump() and c.self_signed == "no")
             if timestamper is not None:
                 try:
                     async for _ in timestamper.validation_paths(vc):
@@ -342,16 +349,16 @@ def check_ltv(make_context, cert: x509.Certificate, chain=(), timestamper=None) 
     try:
         asyncio.run(run())
     except _TSAProblem as e:
-        return f"the timestamp server's certificate couldn't be validated ({e})"
+        return f"the timestamp server's certificate couldn't be validated ({e})", intermediates
     except PathBuildingError:
         return ("the certificate isn't issued by a trusted CA (EU Trusted List or "
-                "this computer's root certificates)")
+                "this computer's root certificates)"), []
     except Exception as e:
         msg = str(e) or type(e).__name__
         if "self-signed" in msg:
-            return "the certificate is self-signed and not issued by a trusted CA"
-        return msg
-    return None
+            msg = "the certificate is self-signed and not issued by a trusted CA"
+        return msg, []
+    return None, intermediates
 
 
 def has_ltv_data(reader) -> bool:

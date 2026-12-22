@@ -21,8 +21,11 @@ from pyhanko.pdf_utils.text import TextBoxStyle
 from pyhanko.sign import fields, signers
 from pyhanko.sign.fields import SigSeedSubFilter
 from pyhanko.sign.pkcs11 import PKCS11Signer, _hash_fully
+from pyhanko.sign.signers.pdf_byterange import BuildProps
+from pyhanko_certvalidator.registry import SimpleCertificateStore
 from pyhanko.stamp import StaticStampStyle, TextStampStyle
 
+from . import APP_NAME, VERSION
 from . import token as tok
 from .config import APPEARANCE_IMAGE, APPEARANCE_IMAGE_TEXT, APPEARANCE_TEXT
 
@@ -136,7 +139,19 @@ _PSS_SHA256 = algos.SignedDigestAlgorithm({
 })
 
 
-class _PssSigner(PKCS11Signer):
+class _Signer(PKCS11Signer):
+    """PKCS11Signer that doesn't put the signing certificate into the CMS
+    twice. pyHanko adds it next to the other certificates in a set of ASN.1
+    objects, which doesn't drop duplicates."""
+
+    @property
+    def cert_registry(self):
+        leaf = self.signing_cert.dump()
+        return SimpleCertificateStore.from_certs(
+            [c for c in super().cert_registry if c.dump() != leaf])
+
+
+class _PssSigner(_Signer):
     """PKCS11Signer that can also do RSA-PSS on tokens with only the raw
     CKM_RSA_PKCS_PSS mechanism (pyHanko refuses raw PSS): the digest is
     computed on the host and the token pads and signs it."""
@@ -332,18 +347,42 @@ def sign(req: SignRequest) -> list[str]:
         if entry.locked:
             entry = tok.resolve_locked(session, entry)
         key_id = tok.find_private_key_id(session, entry)
+        timestamper = None
+        if req.tsa_url:
+            from pyhanko.sign.timestamps.requests_client import HTTPTimeStamper
+            timestamper = HTTPTimeStamper(req.tsa_url, timeout=15)
+
+        # With LTV, check first, so a certificate that can't be validated (or a
+        # network problem) means "sign without LTV" rather than a failed
+        # signature. The check also finds the intermediate CAs, which go into
+        # the signature so it carries its whole chain (as Acrobat's do).
+        ca_chain = list(entry.chain)
+        ltv_context = None
+        if req.ltv:
+            from . import verify
+            make_context = verify.ltv_context_factory([entry.cert, *entry.chain])
+            problem, intermediates = verify.check_ltv(make_context, entry.cert, entry.chain,
+                                                      timestamper)
+            known = {c.dump() for c in ca_chain}
+            ca_chain += [c for c in intermediates if c.dump() not in known]
+            if problem is None:
+                ltv_context = make_context
+            else:
+                log.info("signing without LTV: %s", problem)
+                notes.append("Signed without long-term validation data: " + problem + ".")
+
         if req.pss:
             if entry.cert.public_key.algorithm != "rsa":
                 raise RuntimeError("RSA-PSS needs an RSA key, and this certificate has "
                                    "another key type. Turn off “Use RSA-PSS” and sign again.")
             signer_cls, raw = _PssSigner, tok.pss_raw_mechanism(session)
         else:
-            signer_cls, raw = PKCS11Signer, tok.use_raw_mechanism(session, entry)
+            signer_cls, raw = _Signer, tok.use_raw_mechanism(session, entry)
         signer = signer_cls(
             session,
             signing_cert=entry.cert,
             key_id=key_id,
-            ca_chain=entry.chain,
+            ca_chain=ca_chain,
             other_certs_to_pull=(),
             use_raw_mechanism=raw,
             signature_mechanism=_PSS_SHA256 if req.pss else None,
@@ -368,31 +407,17 @@ def sign(req: SignRequest) -> list[str]:
             md_algorithm="sha256",
             subfilter=SigSeedSubFilter.PADES,
             name=signer_name or None,
+            app_build_props=BuildProps(name=APP_NAME, revision=VERSION),
         )
-        timestamper = None
-        if req.tsa_url:
-            from pyhanko.sign.timestamps.requests_client import HTTPTimeStamper
-            timestamper = HTTPTimeStamper(req.tsa_url, timeout=15)
-
-        if req.ltv:
-            # Check first, so a certificate that can't be validated (or a network
-            # problem) means "sign without LTV" rather than a failed signature.
-            from . import verify
-            make_context = verify.ltv_context_factory([entry.cert, *entry.chain])
-            problem = verify.check_ltv(make_context, entry.cert, entry.chain, timestamper)
-            if problem is None:
-                meta = dataclasses.replace(
-                    meta,
-                    embed_validation_info=True,
-                    validation_context=make_context(),
-                    signer_key_usage=verify.signing_key_usage(entry.cert),
-                    use_pades_lta=timestamper is not None,
-                    timestamp_field_name=f"{field_name}ArchiveTimestamp",
-                )
-            else:
-                log.info("signing without LTV: %s", problem)
-                notes.append("Signed without long-term validation data: " + problem + ".")
-
+        if ltv_context is not None:
+            meta = dataclasses.replace(
+                meta,
+                embed_validation_info=True,
+                validation_context=ltv_context(),
+                signer_key_usage=verify.signing_key_usage(entry.cert),
+                use_pades_lta=timestamper is not None,
+                timestamp_field_name=f"{field_name}ArchiveTimestamp",
+            )
         box = (min(pl.x1, pl.x2), min(pl.y1, pl.y2), max(pl.x1, pl.x2), max(pl.y1, pl.y2))
         pdf_signer = signers.PdfSigner(
             meta,
