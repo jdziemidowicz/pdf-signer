@@ -147,6 +147,12 @@ There is no automated test suite. Verify changes by running the code:
   after it, so LTV works. `verify.locking_signer()` finds such signatures and
   certification signatures with P=1; the window then disables placing and
   signing, and `signing.sign()` refuses before logging in.
+- **Banner summary:** opening a signed document runs `verify.inspect()` in a
+  thread (online if enabled) and `app.signature_summary()` turns the result
+  into the banner text and a `sig-error`/`sig-warning`/`sig-ok` style.
+  `SignatureInfo.qes` is None when qualification wasn't assessed (offline, or
+  the trusted list failed to load); only claim "not QES" when it was. A
+  `_check_id` drops results for a document that is no longer open.
 - **Qualification:** pyHanko only assesses qualification in its AdES
   validation flow, so `verify.py` calls `QualificationAssessor` on the
   validation path itself.

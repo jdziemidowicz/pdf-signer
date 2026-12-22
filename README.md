@@ -23,6 +23,10 @@ much like "Sign with certificate" in Adobe Acrobat Reader.
   server), so Acrobat Reader reports the signature as LTV enabled. Documents
   that are already signed can get the same data from the Signatures dialog.
 - Supports PIN pad readers (protected authentication path).
+- When a signed document opens, the banner says at a glance whether it was
+  modified after signing or has an invalid signature (red), whether any
+  signature is not a qualified electronic signature (orange), or that all are
+  valid QES (green). QES needs online verification.
 - Shows details of existing signatures (menu → Signatures…): integrity, changes
   after signing, signer certificate. With online verification (on by default,
   Preferences → Verification) it also trusts CAs on the EU Trusted List

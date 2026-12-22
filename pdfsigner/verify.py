@@ -117,6 +117,8 @@ class SignatureInfo:
     integrity: str = ""
     changes: str = ""
     locks: str = ""  # what this signature allows afterwards, if it restricts it
+    qes: bool | None = None  # qualified electronic signature; None if not assessed
+    modified: bool = False  # the signed content was changed or tampered with
     trust: str = ""
     qualification: str = ""
     revocation: str = ""
@@ -655,6 +657,11 @@ def _validate_signature(sig, info: SignatureInfo, registry, online: bool):
             info.qualification = f"Could not be assessed: {e}"
     elif online and registry is not None:
         info.qualification = "Not qualified: the issuer is not on the EU Trusted List."
+    # Only claim "not QES" when the trusted list was actually consulted
+    if q_verdict is not None:
+        info.qes = info.qualification.startswith("Qualified electronic signature")
+    elif online and registry is not None:
+        info.qes = False
 
     _fill_verdict(info, status, vc, label, online, q_verdict)
 
@@ -664,6 +671,7 @@ def _fill_verdict(info, status, vc, source, online, q_verdict):
         info.verdict, info.headline = ERROR, "Signature is INVALID"
         info.integrity = "The signed content was altered: the document's hash doesn't match."
         info.changes = "The signed content has been tampered with."
+        info.modified = True
         return
     if not status.valid:
         info.verdict, info.headline = ERROR, "Signature is INVALID"
@@ -679,6 +687,7 @@ def _fill_verdict(info, status, vc, source, online, q_verdict):
         return
     if ch_v == ERROR:
         info.verdict, info.headline = ERROR, "Document was modified after signing"
+        info.modified = True
         return
     worst = max((ch_v, tr_v, rv_v), key=_RANK.index)
     info.verdict = worst
@@ -723,6 +732,7 @@ def inspect(path: str, online: bool = False) -> InspectResult:
     locations = _widget_locations(path)
 
     registry, tl_note = None, ""
+    no_eu_signer = False  # then no signature can be a QES
     if online and sigs:
         terr = _territories_for(sigs)
         if terr:
@@ -737,6 +747,7 @@ def inspect(path: str, online: bool = False) -> InspectResult:
                 tl_note = f"The EU Trusted List could not be loaded: {e}"
         else:
             tl_note = "No signer from an EU/EEA country; the EU Trusted List was not needed."
+            no_eu_signer = True
 
     ltv = has_ltv_data(reader)
     results = []
@@ -783,5 +794,7 @@ def inspect(path: str, online: bool = False) -> InspectResult:
             info.verdict = ERROR
             info.headline = "The signature could not be validated"
             info.integrity = str(e) or type(e).__name__
+        if no_eu_signer and info.kind == "signature" and info.qes is None:
+            info.qes = False
         results.append(info)
     return InspectResult(results, online, tl_note)

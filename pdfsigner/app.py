@@ -25,6 +25,12 @@ log = logging.getLogger(__name__)
 
 CSS = b"""
 .pdf-canvas { background-color: alpha(@view_fg_color, 0.06); }
+banner.sig-error > revealer > widget {
+  background-color: color-mix(in srgb, @error_bg_color 30%, @window_bg_color); }
+banner.sig-warning > revealer > widget {
+  background-color: color-mix(in srgb, @warning_bg_color 30%, @window_bg_color); }
+banner.sig-ok > revealer > widget {
+  background-color: color-mix(in srgb, @success_bg_color 25%, @window_bg_color); }
 """
 
 
@@ -37,6 +43,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.fit_width = True
         self.busy = False
         self.locked_by: str | None = None  # signer who locked the open document
+        self._check_id = 0  # the latest background signature check
         # Certificates are read while the user reads the document
         self.scanner = TokenScanner(self.config)
 
@@ -65,7 +72,8 @@ class MainWindow(Adw.ApplicationWindow):
         header.pack_end(self.sign_btn)
 
         # banner for documents that already contain signatures
-        self.banner = Adw.Banner(revealed=False, button_label="Show Signatures")
+        self.banner = Adw.Banner(revealed=False, button_label="Show Signatures",
+                                 use_markup=False)
         self.banner.set_action_name("win.signatures")
         self.signature_count = 0
 
@@ -317,17 +325,52 @@ class MainWindow(Adw.ApplicationWindow):
                 locked_by = verify.locking_signer(reader)
         except Exception:
             pass
-        if locked_by:
-            self.banner.set_title(f"{locked_by} locked this document when signing it. "
-                                  "It can't be signed again.")
-        elif count:
-            self.banner.set_title(f"This document contains {count} signature"
-                                  f"{'s' if count > 1 else ''}. "
-                                  "Signing again keeps the existing ones valid.")
-        self.banner.set_revealed(bool(count))
         self.signature_count = count
         self.locked_by = locked_by
         self.view.locked = bool(locked_by)
+        self._check_id += 1
+        self._set_banner(f"This document contains {count} signature"
+                         f"{'s' if count > 1 else ''}. Checking…" if count else "", None)
+        if count:
+            self._check_signatures(path, self._check_id)
+
+    def _check_signatures(self, path, check_id):
+        """Validate the signatures in the background (online if enabled), then
+        say in the banner whether any is invalid, the document was modified, or
+        a signature isn't a qualified electronic signature."""
+        online = self.config.online_checks
+
+        def work():
+            from . import verify
+            try:
+                result = verify.inspect(path, online=online)
+            except Exception as e:
+                log.info("signature check failed: %r", e)
+                result = None
+            GLib.idle_add(self._signatures_checked, check_id, result)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _signatures_checked(self, check_id, result):
+        if check_id != self._check_id:
+            return False  # another document was opened meanwhile
+        if result is None:
+            self._set_banner("The signatures in this document could not be checked. "
+                             "Open Signatures for details.", "sig-warning")
+            return False
+        text, style = signature_summary(result)
+        self._set_banner(text, style)
+        return False
+
+    def _set_banner(self, text, style):
+        if self.locked_by and text:
+            text += f" Locked by {self.locked_by}: it can't be signed again."
+        self.banner.set_title(text)
+        for cls in ("sig-error", "sig-warning", "sig-ok"):
+            self.banner.remove_css_class(cls)
+        if style:
+            self.banner.add_css_class(style)
+        self.banner.set_revealed(bool(text))
 
     # ----- navigation / zoom ---------------------------------------------------
 
@@ -426,6 +469,47 @@ class MainWindow(Adw.ApplicationWindow):
     def _show_in_folder(self, path):
         launcher = Gtk.FileLauncher.new(Gio.File.new_for_path(path))
         launcher.open_containing_folder(self, None, None)
+
+
+def _names(sigs) -> str:
+    return ", ".join(dict.fromkeys(s.signer or s.field_name for s in sigs))
+
+
+def signature_summary(result) -> tuple[str, str]:
+    """(banner text, style class) for a verify.InspectResult: problems first."""
+    from .verify import ERROR
+
+    all_sigs = result.signatures
+    sigs = [s for s in all_sigs if s.kind == "signature"]
+    n = len(sigs)
+    modified = [s for s in all_sigs if s.modified]
+    invalid = [s for s in all_sigs if s.verdict == ERROR and not s.modified]
+    not_qes = [s for s in sigs if s.qes is False]
+    parts, style = [], "sig-ok"
+    if modified:
+        parts.append(f"The document was MODIFIED after it was signed by {_names(modified)}.")
+        style = "sig-error"
+    if invalid:
+        parts.append(f"INVALID signature by {_names(invalid)}.")
+        style = "sig-error"
+    if not_qes:
+        what = ("is not a qualified electronic signature (QES)" if len(not_qes) == 1
+                else "are not qualified electronic signatures (QES)")
+        count = f"{len(not_qes)} of {n} signatures" if n > 1 else "The signature"
+        parts.append(f"{count} by {_names(not_qes)} {what}.")
+        if style == "sig-ok":
+            style = "sig-warning"
+    if parts:
+        return " ".join(parts), style
+    if not result.online:
+        return (f"{n} signature{'s' if n != 1 else ''}, content unchanged. Whether they are "
+                "qualified (QES) wasn't checked: online verification is off."), "sig-warning"
+    if all(s.qes for s in sigs):
+        what = ("The signature is a valid qualified electronic signature (QES)" if n == 1
+                else f"All {n} signatures are valid qualified electronic signatures (QES)")
+        return what + ", and the signed content is unchanged.", "sig-ok"
+    return (f"{n} signature{'s' if n != 1 else ''}, content unchanged. The qualification "
+            "of some couldn't be assessed; open Signatures for details."), "sig-warning"
 
 
 # Token errors that mean the PIN is wrong or can't be used any more
