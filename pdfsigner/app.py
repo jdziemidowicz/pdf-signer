@@ -329,8 +329,8 @@ class MainWindow(Adw.ApplicationWindow):
         self.locked_by = locked_by
         self.view.locked = bool(locked_by)
         self._check_id += 1
-        self._set_banner(f"This document contains {count} signature"
-                         f"{'s' if count > 1 else ''}. Checking…" if count else "", None)
+        self._set_banner(f"Checking {count} signature{'s' if count > 1 else ''}…"
+                         if count else "", None)
         if count:
             self._check_signatures(path, self._check_id)
 
@@ -355,8 +355,7 @@ class MainWindow(Adw.ApplicationWindow):
         if check_id != self._check_id:
             return False  # another document was opened meanwhile
         if result is None:
-            self._set_banner("The signatures in this document could not be checked. "
-                             "Open Signatures for details.", "sig-warning")
+            self._set_banner("Couldn't check the signatures; see Signatures.", "sig-warning")
             return False
         text, style = signature_summary(result)
         self._set_banner(text, style)
@@ -364,7 +363,7 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _set_banner(self, text, style):
         if self.locked_by and text:
-            text += f" Locked by {self.locked_by}: it can't be signed again."
+            text += " Locked: can't be signed again."
         self.banner.set_title(text)
         for cls in ("sig-error", "sig-warning", "sig-ok"):
             self.banner.remove_css_class(cls)
@@ -487,29 +486,25 @@ def signature_summary(result) -> tuple[str, str]:
     not_qes = [s for s in sigs if s.qes is False]
     parts, style = [], "sig-ok"
     if modified:
-        parts.append(f"The document was MODIFIED after it was signed by {_names(modified)}.")
+        parts.append(f"Modified after signing by {_names(modified)}.")
         style = "sig-error"
     if invalid:
-        parts.append(f"INVALID signature by {_names(invalid)}.")
+        parts.append(f"Invalid signature: {_names(invalid)}.")
         style = "sig-error"
     if not_qes:
-        what = ("is not a qualified electronic signature (QES)" if len(not_qes) == 1
-                else "are not qualified electronic signatures (QES)")
-        count = f"{len(not_qes)} of {n} signatures" if n > 1 else "The signature"
-        parts.append(f"{count} by {_names(not_qes)} {what}.")
+        parts.append(f"Not qualified (QES): {_names(not_qes)}.")
         if style == "sig-ok":
             style = "sig-warning"
     if parts:
         return " ".join(parts), style
+    every = "Both" if n == 2 else f"All {n}"
+    valid = "Signature valid" if n == 1 else f"{every} signatures valid"
     if not result.online:
-        return (f"{n} signature{'s' if n != 1 else ''}, content unchanged. Whether they are "
-                "qualified (QES) wasn't checked: online verification is off."), "sig-warning"
+        return f"{valid}. QES not checked (online verification is off).", "sig-warning"
     if all(s.qes for s in sigs):
-        what = ("The signature is a valid qualified electronic signature (QES)" if n == 1
-                else f"All {n} signatures are valid qualified electronic signatures (QES)")
-        return what + ", and the signed content is unchanged.", "sig-ok"
-    return (f"{n} signature{'s' if n != 1 else ''}, content unchanged. The qualification "
-            "of some couldn't be assessed; open Signatures for details."), "sig-warning"
+        return ("Valid qualified signature (QES)." if n == 1
+                else f"{every} signatures are valid QES."), "sig-ok"
+    return f"{valid}. QES couldn't be checked for all; see Signatures.", "sig-warning"
 
 
 # Token errors that mean the PIN is wrong or can't be used any more
