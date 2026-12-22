@@ -131,6 +131,61 @@ def _patch_linearized_coverage():
 
 _patch_linearized_coverage()
 
+
+# ----- Network guard -------------------------------------------------------------
+
+class BlockedAddress(OSError):
+    pass
+
+
+def _public_ip(ip: str) -> bool:
+    import ipaddress
+    try:
+        addr = ipaddress.ip_address(ip.split("%", 1)[0])
+    except ValueError:
+        return False
+    if addr.version == 6 and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return addr.is_global and not addr.is_multicast
+
+
+def _guarded_socket(addr_info):
+    """Socket factory for aiohttp: refuse to connect anywhere but the public
+    internet. The certificates in a document name the URLs that validation
+    fetches (issuer certificates, OCSP, CRLs), so without this an opened PDF
+    could make the app send requests to localhost or the local network.
+    Checking the address actually connected to also covers redirects, IP
+    literals in URLs and DNS names that resolve to private addresses."""
+    import socket
+    family, type_, proto, _, sockaddr = addr_info
+    if not _public_ip(sockaddr[0]):
+        log.info("refusing to connect to non-public address %s", sockaddr[0])
+        raise BlockedAddress(f"refusing to connect to non-public address {sockaddr[0]}")
+    return socket.socket(family=family, type=type_, proto=proto)
+
+
+def public_only_session(**kwargs):
+    """aiohttp ClientSession that only connects to public addresses."""
+    import ssl
+
+    import aiohttp
+    import certifi
+    ssl_context = ssl.create_default_context(cafile=certifi.where())
+    return aiohttp.ClientSession(
+        connector=aiohttp.TCPConnector(ssl=ssl_context, socket_factory=_guarded_socket),
+        **kwargs)
+
+
+def _patch_fetcher_sessions():
+    """Make pyhanko-certvalidator's fetchers (issuer certificates, OCSP, CRL)
+    use public_only_session(). The TSA client uses requests and is not
+    affected: its URL is configured by the user."""
+    from pyhanko_certvalidator.fetchers.aiohttp_fetchers import util
+    util._default_session = public_only_session
+
+
+_patch_fetcher_sessions()
+
 SYSTEM_CA_BUNDLES = [
     "/etc/ssl/certs/ca-certificates.crt",
     "/etc/pki/tls/certs/ca-bundle.crt",
@@ -277,7 +332,7 @@ def load_trusted_list(territories: set[str]):
 
     async def run():
         timeout = aiohttp.ClientTimeout(total=60)
-        async with aiohttp.ClientSession(timeout=timeout) as client:
+        async with public_only_session(timeout=timeout) as client:
             return await eutl_fetch.lotl_to_registry(
                 None, client, cache=cache, only_territories=territories)
 

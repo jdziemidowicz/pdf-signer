@@ -193,4 +193,10 @@ There is no automated test suite. Verify changes by running the code:
 - Don't send certificate subjects, document contents or personal data to
   outside services. Online verification may only contact the EU trusted list
   publishers and the OCSP, CRL and timestamp URLs named in the certificates
-  or configured by the user.
+  or configured by the user. Those URLs come from whoever made the PDF, so
+  `verify.public_only_session()` refuses connections to anything but public
+  addresses (loopback, private, link-local, CGNAT and the like are blocked,
+  checked on the address actually connected to, so redirects and DNS are
+  covered). `verify._patch_fetcher_sessions()` makes pyhanko-certvalidator's
+  issuer, OCSP and CRL fetchers use it, and the trusted list download uses it
+  too. The TSA client (requests) is not restricted: its URL is the user's.
