@@ -239,14 +239,23 @@ def repair_token(token_serial: str) -> bool:
         if not payload:
             continue
         name = _cache_name(token_serial, aodf)
+        if name is None:
+            continue
         (OPENSC_CACHE / name).write_bytes(payload)
         log.info("wrote OpenSC cache file %s (%d bytes)", name, len(payload))
         wrote = True
     return wrote
 
 
-def _cache_name(serial: str, path: str) -> str:
+def _cache_name(serial: str, path: str) -> str | None:
+    # The serial and path come from the card: never let them leave the cache
+    # directory. Real serials are alphanumeric; paths are hex from _aodf_paths.
+    if not re.fullmatch(r"[0-9A-Za-z]+", serial or ""):
+        log.info("unusual token serial %r; not writing an OpenSC cache file", serial)
+        return None
     rel = path[4:] if path.startswith("3f00") else path
+    if not re.fullmatch(r"[0-9a-f]+", rel):
+        return None
     # Reuse the prefix OpenSC itself used for this card (serial_lastupdate_)
     for f in OPENSC_CACHE.iterdir():
         m = re.match(rf"^({re.escape(serial)}_[^_]+_)", f.name)
