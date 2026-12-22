@@ -26,6 +26,8 @@ from pyhanko.sign.validation.settings import KeyUsageConstraints
 from pyhanko.sign.validation.status import SignatureCoverageLevel
 from pyhanko_certvalidator import ValidationContext
 
+from .config import write_atomic
+
 log = logging.getLogger(__name__)
 
 # pyHanko logs every untrusted certificate (normal for qualified EU certs,
@@ -499,10 +501,7 @@ def add_ltv(path: str, output_path: str) -> list[str]:
     if not added:
         raise RuntimeError("No validation data could be added. " + "; ".join(notes))
 
-    tmp = output_path + ".part"
-    with open(tmp, "wb") as f:
-        f.write(data)
-    os.replace(tmp, output_path)
+    write_atomic(output_path, data)
     return notes
 
 

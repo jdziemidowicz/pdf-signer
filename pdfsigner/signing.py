@@ -27,7 +27,7 @@ from pyhanko.stamp import StaticStampStyle, TextStampStyle
 
 from . import APP_NAME, VERSION
 from . import token as tok
-from .config import APPEARANCE_IMAGE, APPEARANCE_IMAGE_TEXT, APPEARANCE_TEXT
+from .config import APPEARANCE_IMAGE, APPEARANCE_IMAGE_TEXT, APPEARANCE_TEXT, write_atomic
 
 log = logging.getLogger(__name__)
 
@@ -448,8 +448,5 @@ def sign(req: SignRequest) -> list[str]:
         session.close()
 
     # Write atomically so a failure never leaves a half-written file
-    tmp = req.output_path + ".part"
-    with open(tmp, "wb") as f:
-        f.write(out.getvalue())
-    os.replace(tmp, req.output_path)
+    write_atomic(req.output_path, out.getvalue())
     return notes

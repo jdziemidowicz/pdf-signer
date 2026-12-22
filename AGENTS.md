@@ -174,7 +174,9 @@ There is no automated test suite. Verify changes by running the code:
 - Long or blocking work (token scans, signing, validation, network) runs in a
   `threading.Thread`, and results go back to the UI with `GLib.idle_add`.
   Never touch widgets from a worker thread.
-- Output files are written to `<name>.part` and moved into place with
+- Output files are written with `config.write_atomic()`: a temporary file
+  from `mkstemp` in the same directory (never a predictable name, which a
+  planted symlink could redirect), moved into place with
   `os.replace`; a failed signing must not leave a partial file.
 - Signatures are added as incremental updates, so existing signatures stay
   valid.
