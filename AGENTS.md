@@ -125,6 +125,12 @@ There is no automated test suite. Verify changes by running the code:
   `verify._patch_non_root_anchor_revocation()` fixes this; without it,
   revocation of EU qualified certificates always comes back "could not be
   checked". Re-check whether it is still needed when upgrading pyHanko.
+- **Linearized files:** a linearized ("Fast Web View") save has two xref
+  sections, and pyHanko counts the first-page one as a later revision. A
+  signature made in that save (Acrobat does this) then looks like partial
+  coverage and "modified". `verify._patch_linearized_coverage()` accepts it
+  when the signed bytes end exactly at the end of a later revision, and
+  compares changes against that revision. Real changes are still reported.
 - **Long-term validation:** `verify.ltv_context_factory()` builds contexts
   that trust the EU Trusted List *and* the system roots (via
   `AnyTrustManager`), because the signer and the TSA may be anchored

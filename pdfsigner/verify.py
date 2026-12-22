@@ -69,6 +69,66 @@ def _patch_non_root_anchor_revocation():
 
 _patch_non_root_anchor_revocation()
 
+
+def _patch_linearized_coverage():
+    """Don't report signatures in linearized ("Fast Web View") files as
+    covering only part of a revision.
+
+    A linearized file has two cross-reference sections from the same save:
+    the first-page one near the start of the file, and the main one. pyHanko
+    counts the first-page section as a later revision, so for a signature
+    made in such a save it compares the startxref at the end of the signed
+    bytes (pointing to the first-page section) with the main section's and
+    reports CONTIGUOUS_BLOCK_FROM_START: "the document was modified".
+    Acrobat signs files like this and reports them as fine.
+
+    Fix: when pyHanko finds that coverage, check whether the signed bytes end
+    exactly at the end of a later revision (its startxref and %%EOF are
+    there, and every cross-reference section up to it lies inside the signed
+    bytes). That is complete coverage of that revision, so treat it as
+    ENTIRE_REVISION and compare later changes against it.
+    """
+    import os
+
+    from pyhanko.pdf_utils import misc
+    from pyhanko.pdf_utils.reader import process_data_at_eof
+    from pyhanko.sign.validation.pdf_embedded import EmbeddedPdfSignature
+
+    original = EmbeddedPdfSignature.evaluate_signature_coverage
+    if getattr(original, "_pdfsigner_patched", False):
+        return
+
+    def evaluate_signature_coverage(self):
+        level = original(self)
+        if level != SignatureCoverageLevel.CONTIGUOUS_BLOCK_FROM_START:
+            return level
+        try:
+            xrefs, stream = self.reader.xrefs, self.reader.stream
+            _, len1, start2, len2 = self.byte_range
+            signed_len = start2 + len2
+            stream.seek(signed_len)
+            startxref = process_data_at_eof(stream)
+            for rev in range(self.signed_revision + 1, xrefs.total_revisions):
+                if xrefs.get_startxref_for_revision(rev) != startxref:
+                    continue
+                if all(xrefs.get_xref_container_info(r).end_location <= signed_len
+                       for r in range(rev + 1)):
+                    log.info("%s: signature covers revision %d of a linearized file",
+                             self.field_name, rev)
+                    self.signed_revision = rev
+                    return SignatureCoverageLevel.ENTIRE_REVISION
+        except (misc.PdfReadError, ValueError, KeyError, OSError) as e:
+            log.info("linearized coverage check failed: %r", e)
+        finally:
+            self.reader.stream.seek(0, os.SEEK_SET)
+        return level
+
+    evaluate_signature_coverage._pdfsigner_patched = True
+    EmbeddedPdfSignature.evaluate_signature_coverage = evaluate_signature_coverage
+
+
+_patch_linearized_coverage()
+
 SYSTEM_CA_BUNDLES = [
     "/etc/ssl/certs/ca-certificates.crt",
     "/etc/pki/tls/certs/ca-bundle.crt",
