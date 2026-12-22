@@ -13,6 +13,10 @@ much like "Sign with certificate" in Adobe Acrobat Reader.
   PNG/JPEG image (without one, the stamp shows text only). Names with diacritics (ą, ł, ż…) work.
 - Existing signatures are preserved (incremental update), so a document can be
   signed by several people.
+- Optional **Lock document** in the signing dialog (for that signing only), like
+  Acrobat's "Lock document after signing": no changes or further signatures
+  are allowed afterwards. A locked document opens with a notice and can't be
+  signed again.
 - Optional RFC 3161 timestamp server.
 - Long-term validation (LTV, on by default): CA certificates and OCSP/CRL
   responses are embedded when signing (PAdES B-LT; B-LTA with a timestamp

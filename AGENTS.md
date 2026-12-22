@@ -141,6 +141,12 @@ There is no automated test suite. Verify changes by running the code:
   `cert_registry`. `/Prop_Build` names the app and version. A certificate's
   `chain` holds only its issuers found on the token (`token._issuer_chain`),
   not every CA certificate stored there.
+- **Locking:** "Lock document" signs with a field lock `/Action /All` and
+  DocMDP `/P 1` (as Acrobat does), and `docmdp_permissions=NO_CHANGES` so
+  pyHanko doesn't warn. PAdES still allows the DSS and document timestamps
+  after it, so LTV works. `verify.locking_signer()` finds such signatures and
+  certification signatures with P=1; the window then disables placing and
+  signing, and `signing.sign()` refuses before logging in.
 - **Qualification:** pyHanko only assesses qualification in its AdES
   validation flow, so `verify.py` calls `QualificationAssessor` on the
   validation path itself.

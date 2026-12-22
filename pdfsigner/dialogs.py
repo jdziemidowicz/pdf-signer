@@ -124,7 +124,7 @@ class TokenScanner:
 
 class SignDialog(Adw.Dialog):
     """Pick certificate and enter PIN; the open file is then signed in place.
-    Calls on_sign(entry, pin, remember, pin_saved, pss):
+    Calls on_sign(entry, pin, remember, pin_saved, pss, lock):
     `remember` asks to keep the PIN in the keyring after a successful signing
     (False: forget it), `pin_saved` says the PIN came from the keyring."""
 
@@ -182,6 +182,11 @@ class SignDialog(Adw.Dialog):
             title="Remember PIN", subtitle="Kept in your keyring (Passwords and Keys)",
             active=config.remember_pin, visible=pinstore.available())
         auth.add(self.remember_row)
+        # Not saved either: locking is a choice for one document.
+        self.lock_row = Adw.SwitchRow(
+            title="Lock document",
+            subtitle="No changes or further signatures are allowed after this signature")
+        auth.add(self.lock_row)
         # Not saved: RSA PKCS#1 v1.5 stays the default for every signing.
         self.pss_row = Adw.SwitchRow(
             title="Use RSA-PSS",
@@ -357,7 +362,7 @@ class SignDialog(Adw.Dialog):
         pin = self.pin_row.get_text() or None
         self.close()
         pss = self.pss_row.get_visible() and self.pss_row.get_active()
-        self.on_sign(e, pin, remember, self._pin_saved, pss)
+        self.on_sign(e, pin, remember, self._pin_saved, pss, self.lock_row.get_active())
 
 
 class PreferencesDialog(Adw.PreferencesDialog):
@@ -723,6 +728,8 @@ class SignaturesDialog(Adw.Dialog):
             g.add(_prop_row("Integrity", s.integrity, 3))
         if s.changes:
             g.add(_prop_row("Changes after signing", s.changes, 3))
+        if s.locks:
+            g.add(_prop_row("Allowed changes", s.locks, 2))
         if s.trust:
             g.add(_prop_row("Signer identity", s.trust, 4))
         if s.qualification:

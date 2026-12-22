@@ -116,6 +116,7 @@ class SignatureInfo:
     headline: str = ""
     integrity: str = ""
     changes: str = ""
+    locks: str = ""  # what this signature allows afterwards, if it restricts it
     trust: str = ""
     qualification: str = ""
     revocation: str = ""
@@ -359,6 +360,31 @@ def check_ltv(make_context, cert: x509.Certificate, chain=(), timestamper=None
             msg = "the certificate is self-signed and not issued by a trusted CA"
         return msg, []
     return None, intermediates
+
+
+def _sig_docmdp(sig):
+    try:
+        return sig.docmdp_level
+    except Exception:
+        return None
+
+
+def locking_signer(reader) -> str | None:
+    """If a signature in the document forbids all further changes (a
+    certification or a "lock document" signature with DocMDP permission 1),
+    return who made it (or the field name); otherwise None. Adding validation
+    data or document timestamps is still allowed, but not another signature."""
+    from pyhanko.sign.fields import MDPPerm
+
+    for sig in reader.embedded_signatures:
+        if sig.sig_object_type == "/DocTimeStamp":
+            continue
+        if _sig_docmdp(sig) == MDPPerm.NO_CHANGES:
+            try:
+                return _name(sig.signer_cert.subject) or sig.field_name
+            except Exception:
+                return sig.field_name or "an earlier signer"
+    return None
 
 
 def has_ltv_data(reader) -> bool:
@@ -727,6 +753,15 @@ def inspect(path: str, online: bool = False) -> InspectResult:
                     if ltv else
                     "Not included: the signature can only be checked while the "
                     "certificate is valid and its issuer's OCSP/CRL services answer.")
+        if not is_ts:
+            from pyhanko.sign.fields import MDPPerm
+            level = _sig_docmdp(sig)
+            info.locks = {
+                MDPPerm.NO_CHANGES: "Locked: no further changes or signatures are allowed.",
+                MDPPerm.FILL_FORMS: "Only filling in forms and adding signatures is allowed.",
+                MDPPerm.ANNOTATE: "Only filling in forms, commenting and adding "
+                                  "signatures is allowed.",
+            }.get(level, "")
         loc = locations.get(info.field_name)
         if loc:
             info.page, info.rect = loc

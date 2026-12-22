@@ -36,6 +36,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.doc: pymupdf.Document | None = None
         self.fit_width = True
         self.busy = False
+        self.locked_by: str | None = None  # signer who locked the open document
         # Certificates are read while the user reads the document
         self.scanner = TokenScanner(self.config)
 
@@ -206,7 +207,12 @@ class MainWindow(Adw.ApplicationWindow):
             self.title.set_title(APP_NAME)
             self.title.set_subtitle("")
         sel = self.view.has_selection()
-        self.sign_action.set_enabled(has_doc and sel and not self.busy)
+        self.sign_action.set_enabled(has_doc and sel and not self.busy and not self.locked_by)
+        if has_doc and self.locked_by:
+            self.sign_btn.set_tooltip_text("This document is locked and can't be signed again")
+            self.hint.set_label("This document is locked by a signature and can't be "
+                                "signed again.")
+            return
         self.sign_btn.set_tooltip_text("Sign the document (Ctrl+S)" if sel else
                                        "Place the signature on the page first")
         if sel:
@@ -300,19 +306,28 @@ class MainWindow(Adw.ApplicationWindow):
         self.view.flash(page, rect)
 
     def _show_existing_signatures(self, path):
-        count = 0
+        count, locked_by = 0, None
         try:
             from pyhanko.pdf_utils.reader import PdfFileReader
+
+            from . import verify
             with open(path, "rb") as f:
-                count = len(PdfFileReader(f, strict=False).embedded_signatures)
+                reader = PdfFileReader(f, strict=False)
+                count = len(reader.embedded_signatures)
+                locked_by = verify.locking_signer(reader)
         except Exception:
             pass
-        if count:
+        if locked_by:
+            self.banner.set_title(f"{locked_by} locked this document when signing it. "
+                                  "It can't be signed again.")
+        elif count:
             self.banner.set_title(f"This document contains {count} signature"
                                   f"{'s' if count > 1 else ''}. "
                                   "Signing again keeps the existing ones valid.")
         self.banner.set_revealed(bool(count))
         self.signature_count = count
+        self.locked_by = locked_by
+        self.view.locked = bool(locked_by)
 
     # ----- navigation / zoom ---------------------------------------------------
 
@@ -352,7 +367,7 @@ class MainWindow(Adw.ApplicationWindow):
             return
         SignDialog(self.config, self._do_sign, self.scanner).present(self)
 
-    def _do_sign(self, entry, pin, remember=False, pin_saved=False, pss=False):
+    def _do_sign(self, entry, pin, remember=False, pin_saved=False, pss=False, lock=False):
         # Sign the open file in place: the input is read fully before writing,
         # and the result replaces it only once signing has succeeded.
         c = self.config
@@ -360,7 +375,7 @@ class MainWindow(Adw.ApplicationWindow):
             input_path=self.path, output_path=self.path, entry=entry, pin=pin,
             placement=self.view.placement(), appearance=c.appearance,
             image_path=c.image_path, show_date=c.show_date,
-            tsa_url=c.tsa_url, ltv=c.ltv, pss=pss)
+            tsa_url=c.tsa_url, ltv=c.ltv, pss=pss, lock=lock)
         self.busy = True
         self.stack.set_visible_child_name("busy")
         self._update_ui()

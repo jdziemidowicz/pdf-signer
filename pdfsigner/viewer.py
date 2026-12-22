@@ -80,6 +80,7 @@ class PageView(Gtk.Widget):
         self.selection: list[float] | None = None  # [x, y, w, h] in points
         self.selection_page = -1
         self.default_size = DEFAULT_BOX  # a click places a box this size
+        self.locked = False  # the document can't be signed: no new boxes
         self.stamp_texture: Gdk.Texture | None = None
         self.show_image = True
         self.show_text = True
@@ -310,11 +311,14 @@ class PageView(Gtk.Widget):
         return None
 
     def _on_motion(self, _ctl, px, py):
+        if self.locked:
+            self.set_cursor_from_name("default")
+            return
         hit = self._hit(px, py)
         self.set_cursor_from_name({"resize": "se-resize", "move": "move"}.get(hit, "crosshair"))
 
     def _on_drag_begin(self, gesture, px, py):
-        if not self.doc:
+        if not self.doc or self.locked:
             return
         self.grab_focus()
         hit = self._hit(px, py)

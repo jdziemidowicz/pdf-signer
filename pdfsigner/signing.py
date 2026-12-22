@@ -124,6 +124,7 @@ class SignRequest:
     tsa_url: str = ""
     ltv: bool = True  # embed long-term validation data (needs network)
     pss: bool = False  # RSA-PSS instead of RSA PKCS#1 v1.5
+    lock: bool = False  # forbid further changes and signatures after this one
 
 
 # RSA-PSS with SHA-256, MGF1 with SHA-256 and a 32-byte salt (the hash length,
@@ -335,6 +336,11 @@ def sign(req: SignRequest) -> list[str]:
     writer = IncrementalPdfFileWriter(io.BytesIO(data), strict=False)
     if writer.prev.encrypted:
         raise RuntimeError("Encrypted PDF files are not supported")
+    from . import verify
+    locked_by = verify.locking_signer(writer.prev)
+    if locked_by:
+        raise RuntimeError(f"This document was locked when {locked_by} signed it, so it "
+                           "can't be signed again.")
 
     # Check before logging in, so an expired certificate costs no PIN attempt.
     # A locked token's certificate is only known after login; resolve_locked()
@@ -359,7 +365,6 @@ def sign(req: SignRequest) -> list[str]:
         ca_chain = list(entry.chain)
         ltv_context = None
         if req.ltv:
-            from . import verify
             make_context = verify.ltv_context_factory([entry.cert, *entry.chain])
             problem, intermediates = verify.check_ltv(make_context, entry.cert, entry.chain,
                                                       timestamper)
@@ -408,6 +413,8 @@ def sign(req: SignRequest) -> list[str]:
             subfilter=SigSeedSubFilter.PADES,
             name=signer_name or None,
             app_build_props=BuildProps(name=APP_NAME, revision=VERSION),
+            docmdp_permissions=(fields.MDPPerm.NO_CHANGES if req.lock
+                                else fields.MDPPerm.FILL_FORMS),
         )
         if ltv_context is not None:
             meta = dataclasses.replace(
@@ -426,6 +433,12 @@ def sign(req: SignRequest) -> list[str]:
             stamp_style=style,
             new_field_spec=fields.SigFieldSpec(
                 sig_field_name=field_name, on_page=pl.page, box=box,
+                # "Lock document" as in Acrobat: lock all fields and allow no
+                # further changes (DocMDP P=1); validation data and document
+                # timestamps may still be added.
+                field_mdp_spec=(fields.FieldMDPSpec(fields.FieldMDPAction.ALL)
+                                if req.lock else None),
+                doc_mdp_update_value=fields.MDPPerm.NO_CHANGES if req.lock else None,
             ),
         )
         out = io.BytesIO()
