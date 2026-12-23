@@ -27,7 +27,7 @@ from pyhanko.sign.validation.settings import KeyUsageConstraints
 from pyhanko.sign.validation.status import SignatureCoverageLevel
 from pyhanko_certvalidator import ValidationContext
 
-from .config import write_atomic
+from .config import check_unchanged, write_atomic
 
 log = logging.getLogger(__name__)
 
@@ -561,14 +561,18 @@ def has_ltv_data(reader) -> bool:
         return False
 
 
-def add_ltv(path: str, output_path: str) -> list[str]:
+def add_ltv(path: str, output_path: str, data: bytes | None = None) -> list[str]:
     """Add long-term validation data (certificates, OCSP responses, CRLs) for
-    every signature in `path`, writing the result to `output_path`.
+    every signature in `path`, writing the result to `output_path`. `data` is
+    the document as shown to the user; raises if `path` holds anything else.
     Returns notes about signatures that couldn't be covered."""
     from pyhanko.sign.validation import add_validation_info
 
-    with open(path, "rb") as f:
-        data = f.read()
+    if data is None:
+        with open(path, "rb") as f:
+            data = f.read()
+    original = data
+    check_unchanged(path, original)
     reader = PdfFileReader(io.BytesIO(data), strict=False)
     if reader.encrypted:
         raise RuntimeError("Encrypted PDF files are not supported")
@@ -599,16 +603,17 @@ def add_ltv(path: str, output_path: str) -> list[str]:
     if not added:
         raise RuntimeError("No validation data could be added. " + "; ".join(notes))
 
+    check_unchanged(path, original)  # fetching can take a while
     write_atomic(output_path, data)
     return notes
 
 
 # ----- helpers ---------------------------------------------------------------------
 
-def _widget_locations(path: str) -> dict[str, tuple[int, tuple]]:
+def _widget_locations(data: bytes) -> dict[str, tuple[int, tuple]]:
     locs = {}
     try:
-        doc = pymupdf.open(path)
+        doc = pymupdf.open(stream=data)
         for page in doc:
             for w in page.widgets(types=[pymupdf.PDF_WIDGET_TYPE_SIGNATURE]):
                 r = w.rect * page.rotation_matrix  # to displayed coordinates
@@ -975,12 +980,15 @@ def _validate_doc_timestamp(sig, info: SignatureInfo, registry, online: bool):
         "Document timestamp, with warnings"
 
 
-def inspect(path: str, online: bool = False) -> InspectResult:
-    with open(path, "rb") as f:
-        data = f.read()
+def inspect(path: str, online: bool = False, data: bytes | None = None) -> InspectResult:
+    """Validate the signatures in `data` (the document as shown to the user),
+    or in the file at `path` if it isn't given."""
+    if data is None:
+        with open(path, "rb") as f:
+            data = f.read()
     reader = PdfFileReader(io.BytesIO(data), strict=False)
     sigs = list(reader.embedded_signatures)
-    locations = _widget_locations(path)
+    locations = _widget_locations(data)
 
     registry, tl_note = None, ""
     no_eu_signer = False  # then no signature can be a QES

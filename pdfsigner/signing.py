@@ -27,7 +27,7 @@ from pyhanko.stamp import StaticStampStyle, TextStampStyle
 
 from . import APP_NAME, VERSION
 from . import token as tok
-from .config import APPEARANCE_IMAGE, APPEARANCE_IMAGE_TEXT, APPEARANCE_TEXT, write_atomic
+from .config import APPEARANCE_IMAGE, APPEARANCE_IMAGE_TEXT, APPEARANCE_TEXT, check_unchanged, write_atomic
 
 log = logging.getLogger(__name__)
 
@@ -125,6 +125,9 @@ class SignRequest:
     ltv: bool = True  # embed long-term validation data (needs network)
     pss: bool = False  # RSA-PSS instead of RSA PKCS#1 v1.5
     lock: bool = False  # forbid further changes and signatures after this one
+    # The document as shown to the user. These bytes are signed, and signing is
+    # refused if input_path holds anything else by then. None: read input_path.
+    data: bytes | None = None
 
 
 # RSA-PSS with SHA-256, MGF1 with SHA-256 and a 32-byte salt (the hash length,
@@ -330,8 +333,12 @@ def sign(req: SignRequest) -> list[str]:
     entry = req.entry
     pl = req.placement
 
-    with open(req.input_path, "rb") as inf:
-        data = inf.read()
+    if req.data is not None:
+        data = req.data
+        check_unchanged(req.input_path, data)  # before a PIN attempt is made
+    else:
+        with open(req.input_path, "rb") as inf:
+            data = inf.read()
 
     writer = IncrementalPdfFileWriter(io.BytesIO(data), strict=False)
     if writer.prev.encrypted:
@@ -447,6 +454,7 @@ def sign(req: SignRequest) -> list[str]:
     finally:
         session.close()
 
+    check_unchanged(req.input_path, data)  # signing can take a while
     # Write atomically so a failure never leaves a half-written file
     write_atomic(req.output_path, out.getvalue())
     return notes

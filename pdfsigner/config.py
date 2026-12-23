@@ -55,6 +55,21 @@ class Config:
         write_atomic(str(CONFIG_FILE), json.dumps(asdict(self), indent=2).encode())
 
 
+def check_unchanged(path: str, data: bytes) -> None:
+    """Raise if the file at path no longer holds data (the document as it was
+    opened), so nobody signs or overwrites content they haven't seen."""
+    name = os.path.basename(path)
+    try:
+        with open(path, "rb") as f:
+            same = f.read() == data
+    except FileNotFoundError:
+        raise RuntimeError(f"{name} was moved or deleted after you opened it. "
+                           "Nothing was saved. Open the document again.") from None
+    if not same:
+        raise RuntimeError(f"{name} was changed by another program after you opened it. "
+                           "Nothing was saved. Open it again and check it first.")
+
+
 def write_atomic(path: str, data: bytes) -> None:
     """Write data to path through a temporary file in the same directory.
 

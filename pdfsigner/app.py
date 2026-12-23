@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import logging
 import os
 import sys
@@ -39,6 +40,9 @@ class MainWindow(Adw.ApplicationWindow):
         super().__init__(application=app, title=APP_NAME, default_width=980, default_height=900)
         self.config: Config = app.config
         self.path: str | None = None
+        # The file's content when it was opened. Showing, checking and signing
+        # all use these bytes, so the file can't be swapped in between.
+        self.data: bytes = b""
         self.doc: pymupdf.Document | None = None
         self.fit_width = True
         self.busy = False
@@ -270,7 +274,9 @@ class MainWindow(Adw.ApplicationWindow):
 
     def open_file(self, path: str, keep_page: bool = False):
         try:
-            doc = pymupdf.open(path)
+            with open(path, "rb") as f:
+                data = f.read()
+            doc = pymupdf.open(stream=data)
             if not doc.is_pdf:
                 raise ValueError("Not a PDF document")
             if doc.needs_pass:
@@ -282,19 +288,19 @@ class MainWindow(Adw.ApplicationWindow):
         anchor = self.view.view_anchor() if keep_page and self.doc else None
         if self.doc:
             self.doc.close()
-        self.doc, self.path = doc, path
+        self.doc, self.path, self.data = doc, path, data
         self.view.set_document(doc)
         self.view.scroll_to(*(anchor or (0,)))
         self.fit_width = True
         GLib.idle_add(self.zoom_fit)
-        self._show_existing_signatures(path)
+        self._show_existing_signatures()
         if not keep_page:  # (keep_page: reopened after signing, tokens unchanged)
             self.scanner.start()
         self._update_ui()
 
     def show_signatures(self):
         if self.doc and self.signature_count:
-            SignaturesDialog(self.path, self._show_signature_on_page,
+            SignaturesDialog(self.path, self.data, self._show_signature_on_page,
                              online=self.config.online_checks,
                              on_ltv_added=self._ltv_added).present(self)
 
@@ -313,16 +319,15 @@ class MainWindow(Adw.ApplicationWindow):
         self.view.scroll_to(page, rect[1], above=adj.get_page_size() / 3)
         self.view.flash(page, rect)
 
-    def _show_existing_signatures(self, path):
+    def _show_existing_signatures(self):
         count, locked_by = 0, None
         try:
             from pyhanko.pdf_utils.reader import PdfFileReader
 
             from . import verify
-            with open(path, "rb") as f:
-                reader = PdfFileReader(f, strict=False)
-                count = len(reader.embedded_signatures)
-                locked_by = verify.locking_signer(reader)
+            reader = PdfFileReader(io.BytesIO(self.data), strict=False)
+            count = len(reader.embedded_signatures)
+            locked_by = verify.locking_signer(reader)
         except Exception:
             pass
         self.signature_count = count
@@ -332,18 +337,19 @@ class MainWindow(Adw.ApplicationWindow):
         self._set_banner(f"Checking {count} signature{'s' if count > 1 else ''}…"
                          if count else "", None)
         if count:
-            self._check_signatures(path, self._check_id)
+            self._check_signatures(self._check_id)
 
-    def _check_signatures(self, path, check_id):
+    def _check_signatures(self, check_id):
         """Validate the signatures in the background (online if enabled), then
         say in the banner whether any is invalid, the document was modified, or
         a signature isn't a qualified electronic signature."""
         online = self.config.online_checks
+        path, data = self.path, self.data
 
         def work():
             from . import verify
             try:
-                result = verify.inspect(path, online=online)
+                result = verify.inspect(path, online=online, data=data)
             except Exception as e:
                 log.info("signature check failed: %r", e)
                 result = None
@@ -410,14 +416,15 @@ class MainWindow(Adw.ApplicationWindow):
         SignDialog(self.config, self._do_sign, self.scanner).present(self)
 
     def _do_sign(self, entry, pin, remember=False, pin_saved=False, pss=False, lock=False):
-        # Sign the open file in place: the input is read fully before writing,
-        # and the result replaces it only once signing has succeeded.
+        # Sign the open file in place: exactly the bytes shown are signed
+        # (refused if the file has changed since), and the result replaces it
+        # only once signing has succeeded.
         c = self.config
         req = signing.SignRequest(
             input_path=self.path, output_path=self.path, entry=entry, pin=pin,
             placement=self.view.placement(), appearance=c.appearance,
             image_path=c.image_path, show_date=c.show_date,
-            tsa_url=c.tsa_url, ltv=c.ltv, pss=pss, lock=lock)
+            tsa_url=c.tsa_url, ltv=c.ltv, pss=pss, lock=lock, data=self.data)
         self.busy = True
         self.stack.set_visible_child_name("busy")
         self._update_ui()

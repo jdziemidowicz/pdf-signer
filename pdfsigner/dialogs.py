@@ -587,10 +587,12 @@ class SignaturesDialog(Adw.Dialog):
 
     on_show(page, rect) is called for “Show on page”."""
 
-    def __init__(self, path: str, on_show, online: bool = False, on_ltv_added=None):
+    def __init__(self, path: str, data: bytes, on_show, online: bool = False,
+                 on_ltv_added=None):
         super().__init__(title="Signatures", content_width=640, content_height=720)
         self.on_show = on_show
         self.path = path
+        self.data = data  # the document as shown in the window
         self.online = online
         self.on_ltv_added = on_ltv_added
         view = Adw.ToolbarView()
@@ -610,7 +612,7 @@ class SignaturesDialog(Adw.Dialog):
         def work():
             from . import verify
             try:
-                result, err = verify.inspect(path, online=online), None
+                result, err = verify.inspect(path, online=online, data=data), None
             except Exception as e:
                 result, err = None, e
             GLib.idle_add(self._done, result, err)
@@ -673,12 +675,12 @@ class SignaturesDialog(Adw.Dialog):
         button.set_sensitive(False)
         button.set_child(Adw.ButtonContent(label="Adding validation data…",
                                            icon_name="content-loading-symbolic"))
-        path = self.path
+        path, data = self.path, self.data
 
         def work():
             from . import verify
             try:
-                notes, err = verify.add_ltv(path, path), None
+                notes, err = verify.add_ltv(path, path, data=data), None
             except Exception as e:
                 notes, err = [], e
             GLib.idle_add(self._ltv_done, notes, err)

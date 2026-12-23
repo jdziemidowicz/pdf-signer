@@ -172,6 +172,12 @@ There is no automated test suite. Verify changes by running the code:
   certificate. `verify._revocation_problem()` revalidates the path hard-fail
   with the fetched data before "Not revoked" is claimed. A revocation found
   with one trust source is final; don't let the next source overwrite it.
+- **One copy of the document:** `MainWindow.open_file()` reads the file once
+  into `self.data`; viewing, the banner, the Signatures dialog, signing and
+  adding LTV data all use those bytes. Don't read the path again: another
+  program may have replaced the file, and the user would sign something they
+  haven't seen. `config.check_unchanged()` refuses to sign or save over a file
+  that changed.
 - **Signing time:** anyone can make a timestamp with any date. Use a
   timestamp's time (shown as the signing time, or as the moment for the
   qualification check) only if it is valid, intact and trusted; otherwise the
