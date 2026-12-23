@@ -230,18 +230,6 @@ class CertEntry:
     def key(self) -> tuple:
         return (self.module, self.token_serial, self.cert_id.hex())
 
-    def describe(self) -> str:
-        if self.locked:
-            return f"{self.token_label} — enter PIN to read certificates"
-        parts = [self.subject_name]
-        if self.issuer_name:
-            parts.append(f"issued by {self.issuer_name}")
-        if self.not_after:
-            parts.append(f"valid until {self.not_after:%Y-%m-%d}")
-        if self.expired:
-            parts.append("EXPIRED")
-        return " · ".join(parts)
-
 
 def _is_ca(cert: x509.Certificate) -> bool:
     try:
@@ -396,17 +384,6 @@ def _scan_all(modules: list[str]) -> tuple[list[CertEntry], list[str]]:
     # Usable, qualified (non-repudiation) certificates first
     entries.sort(key=lambda e: (e.locked, e.expired, not e.non_repudiation, e.subject_name))
     return entries, errors
-
-
-def unlock_entry(entry: CertEntry, pin: str | None) -> list[CertEntry]:
-    """For a locked token: log in and read the certificates."""
-    lib = load_module(entry.module)
-    token = _token_for(lib, entry)
-    with token.open(user_pin=_pin_arg(entry, pin)) as session:
-        base = dict(module=entry.module, slot_id=entry.slot_id,
-                    token_label=entry.token_label, token_serial=entry.token_serial,
-                    protected_auth=entry.protected_auth)
-        return _entries_from_certs(base, _read_certs(session))
 
 
 def _pin_arg(entry: CertEntry, pin: str | None):

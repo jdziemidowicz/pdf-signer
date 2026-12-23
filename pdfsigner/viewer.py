@@ -83,7 +83,6 @@ class PageView(Gtk.Widget):
         self.default_size = DEFAULT_BOX  # a click places a box this size
         self.locked = False  # the document can't be signed: no new boxes
         self.stamp_texture: Gdk.Texture | None = None
-        self.show_image = True
         self.show_text = True
         self.preview_lines = ["Digitally signed by", "Your Name", "…"]
         self._highlight = None  # (page, (x0, y0, x1, y1)) in displayed points
@@ -239,7 +238,7 @@ class PageView(Gtk.Widget):
 
     def set_stamp_preview(self, image_path: str | None, show_image: bool, show_text: bool,
                           lines: list[str] | None = None):
-        self.show_image, self.show_text = show_image, show_text
+        self.show_text = show_text
         if lines:
             self.preview_lines = lines
         self.stamp_texture = None
@@ -437,7 +436,7 @@ class PageView(Gtk.Widget):
         snapshot.append_color(_rgba("rgba(53,132,228,0.12)"), r)
 
         pad = 2 * z
-        if self.show_image and self.stamp_texture:
+        if self.stamp_texture:
             tw, th = self.stamp_texture.get_width(), self.stamp_texture.get_height()
             avail_w = w - 2 * pad
             avail_h = h - 2 * pad

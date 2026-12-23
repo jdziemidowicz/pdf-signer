@@ -39,7 +39,6 @@ class Config:
     archive_timestamp: bool = False
     # Save the PIN in the desktop keyring after signing (last choice in the dialog)
     remember_pin: bool = False
-    # Last used box size in PDF points, reused for click-to-place
 
     @classmethod
     def load(cls) -> "Config":

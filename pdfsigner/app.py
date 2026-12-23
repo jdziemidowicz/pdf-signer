@@ -462,7 +462,6 @@ class MainWindow(Adw.ApplicationWindow):
         if req.entry.subject_name:
             self._last_signer = req.entry.subject_name
             self.refresh_preview()
-        self.config.save()
         self.open_file(req.output_path, keep_page=True)
         toast = Adw.Toast(title=f"Signed and saved {os.path.basename(req.output_path)}",
                           button_label="Show in Folder", timeout=8)
@@ -582,13 +581,6 @@ class SignerApp(Adw.Application):
             license_type=Gtk.License.MIT_X11)
         about.add_credit_section("Built with", ["pyHanko", "PyMuPDF", "GTK", "libadwaita"])
         about.present(self.get_active_window())
-
-    def do_shutdown(self):
-        try:
-            self.config.save()
-        except OSError:
-            pass
-        Adw.Application.do_shutdown(self)
 
 
 def main():

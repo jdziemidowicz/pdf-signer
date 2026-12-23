@@ -53,14 +53,9 @@ def _patch_non_root_anchor_revocation():
     not be determined"). If the certificate *is* the anchor, the path to it
     is just the anchor.
     """
-    try:
-        from pyhanko_certvalidator.authority import AuthorityWithCert
-        from pyhanko_certvalidator.path import ValidationPath
-    except ImportError:
-        return
+    from pyhanko_certvalidator.authority import AuthorityWithCert
+    from pyhanko_certvalidator.path import ValidationPath
     original = ValidationPath.truncate_to_issuer_and_append
-    if getattr(original, "_pdfsigner_patched", False):
-        return
 
     def truncate_to_issuer_and_append(self, cert):
         root = self.trust_anchor.authority
@@ -68,7 +63,6 @@ def _patch_non_root_anchor_revocation():
             return ValidationPath(self.trust_anchor, interm=[], leaf=None)
         return original(self, cert)
 
-    truncate_to_issuer_and_append._pdfsigner_patched = True
     ValidationPath.truncate_to_issuer_and_append = truncate_to_issuer_and_append
 
 
@@ -100,8 +94,6 @@ def _patch_linearized_coverage():
     from pyhanko.sign.validation.pdf_embedded import EmbeddedPdfSignature
 
     original = EmbeddedPdfSignature.evaluate_signature_coverage
-    if getattr(original, "_pdfsigner_patched", False):
-        return
 
     def evaluate_signature_coverage(self):
         level = original(self)
@@ -128,7 +120,6 @@ def _patch_linearized_coverage():
             self.reader.stream.seek(0, os.SEEK_SET)
         return level
 
-    evaluate_signature_coverage._pdfsigner_patched = True
     EmbeddedPdfSignature.evaluate_signature_coverage = evaluate_signature_coverage
 
 
@@ -154,8 +145,6 @@ def _patch_skipped_object_numbers():
     from pyhanko.pdf_utils.reader import HistoricalResolver
 
     original = HistoricalResolver.is_ref_unassignable
-    if getattr(original, "_pdfsigner_patched", False):
-        return
 
     def is_ref_unassignable(self, ref):
         if original(self, ref):
@@ -169,7 +158,6 @@ def _patch_skipped_object_numbers():
                 return False
         return not self._get_usages_of_ref(ref)
 
-    is_ref_unassignable._pdfsigner_patched = True
     HistoricalResolver.is_ref_unassignable = is_ref_unassignable
 
 
@@ -188,15 +176,12 @@ def _patch_vri_keys():
     from pyhanko.sign.validation.dss import DocumentSecurityStore
 
     original = DocumentSecurityStore.sig_content_identifier
-    if getattr(original, "_pdfsigner_patched", False):
-        return
 
     def sig_content_identifier(contents):
         if re.fullmatch(rb"(?:[0-9A-Fa-f]{2})+", contents):
             contents = bytes.fromhex(contents.decode("ascii"))
         return original(contents)
 
-    sig_content_identifier._pdfsigner_patched = True
     DocumentSecurityStore.sig_content_identifier = staticmethod(sig_content_identifier)
 
 
