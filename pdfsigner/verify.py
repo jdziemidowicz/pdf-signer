@@ -1237,8 +1237,9 @@ def inspect(path: str, online: bool = False, data: bytes | None = None) -> Inspe
         info.reason = str(so.get("/Reason", "") or "")
         info.location = str(so.get("/Location", "") or "")
         info.contact = str(so.get("/ContactInfo", "") or "")
-        info.ltv = ("Included: certificates and revocation data are embedded, so the "
-                    "signature can be checked after the certificate expires."
+        info.ltv = ("Included: certificates and revocation data are embedded. Together "
+                    "with a trusted timestamp, they let the signature be checked after "
+                    "the certificate expires."
                     if ltv else
                     "Not included: the signature can only be checked while the "
                     "certificate is valid and its issuer's OCSP/CRL services answer.")

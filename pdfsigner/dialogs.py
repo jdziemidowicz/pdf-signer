@@ -413,9 +413,9 @@ class PreferencesDialog(Adw.PreferencesDialog):
         ts.add(self.tsa_row)
         self.ltv_row = Adw.SwitchRow(
             title="Long-term validation (LTV)",
-            subtitle="Embed the CA certificates and OCSP/CRL responses, so the signature "
-                     "stays verifiable after the certificate expires. Contacts the "
-                     "certificate issuer's servers when signing.",
+            subtitle="Embed the CA certificates and OCSP/CRL responses. With a timestamp "
+                     "server, the signature then stays verifiable after the certificate "
+                     "expires. Contacts the certificate issuer's servers when signing.",
             active=config.ltv)
         self.ltv_row.connect("notify::active", self._on_ltv)
         ts.add(self.ltv_row)
