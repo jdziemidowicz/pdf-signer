@@ -28,6 +28,7 @@ from pyhanko.sign.validation import validate_pdf_signature, validate_pdf_timesta
 from pyhanko.sign.validation.settings import KeyUsageConstraints
 from pyhanko.sign.validation.status import SignatureCoverageLevel
 from pyhanko_certvalidator import ValidationContext
+from pyhanko_certvalidator.registry import SimpleTrustManager, TrustManager
 
 from .config import check_unchanged, write_atomic
 
@@ -465,16 +466,12 @@ def _timestamp_qualified(registry, tsv) -> bool:
 
 # ----- long-term validation (LTV) ------------------------------------------------
 
-class AnyTrustManager:
+class AnyTrustManager(TrustManager):
     """Trusts what any of the wrapped trust managers trusts (EU Trusted List
     and the system root store together)."""
 
     def __init__(self, managers):
         self.managers = managers
-
-    def is_root(self, cert) -> bool:
-        from pyhanko_certvalidator.authority import AuthorityWithCert
-        return self.as_trust_anchor(AuthorityWithCert(cert)) is not None
 
     def as_trust_anchor(self, authority):
         for m in self.managers:
@@ -486,6 +483,12 @@ class AnyTrustManager:
     def find_potential_issuers(self, cert):
         for m in self.managers:
             yield from m.find_potential_issuers(cert)
+
+
+def _combined_trust(registry) -> AnyTrustManager:
+    """Trusts the EU Trusted List (if `registry` isn't None) and the system roots."""
+    managers = [] if registry is None else [_tl_trust_manager(registry)]
+    return AnyTrustManager([*managers, SimpleTrustManager.build(trust_roots=system_roots())])
 
 
 def _timestamper_certs(timestamper) -> list[x509.Certificate]:
@@ -508,8 +511,6 @@ def ltv_context_factory(certs, territories=(), timestamper=None):
     the system roots, fetch missing certificates and revocation data, and fail
     when revocation data that should exist can't be obtained. A new context
     is needed per operation: each run closes its network sessions."""
-    from pyhanko_certvalidator.registry import SimpleTrustManager, TrustManager
-
     certs = list(certs)
     if timestamper is not None:  # may be in another country than the signer
         certs += _timestamper_certs(timestamper)
@@ -523,17 +524,10 @@ def ltv_context_factory(certs, territories=(), timestamper=None):
                 log.info("trusted list: %s", e)
         except Exception as e:
             log.info("EU trusted list unavailable: %r", e)
-    roots = system_roots()
-
-    class _Any(AnyTrustManager, TrustManager):
-        pass
 
     def make() -> ValidationContext:
-        managers = []
-        if registry is not None:
-            managers.append(_tl_trust_manager(registry))
-        managers.append(SimpleTrustManager.build(trust_roots=roots))
-        return ValidationContext(trust_manager=_Any(managers), other_certs=roots,
+        return ValidationContext(trust_manager=_combined_trust(registry),
+                                 other_certs=system_roots(),
                                  allow_fetching=True, revocation_mode="hard-fail")
     return make
 
@@ -987,16 +981,7 @@ def _ts_context(registry, online: bool, past: _Past | None = None) -> Validation
     """Validation context for timestamp authorities: they are trusted when
     they are on the EU Trusted List or chain to a system root, whichever
     trust the signer's certificate came from. `_ts_trust_source` tells which."""
-    from pyhanko_certvalidator.registry import SimpleTrustManager, TrustManager
-
-    class _Any(AnyTrustManager, TrustManager):
-        pass
-
-    managers = []
-    if registry is not None:
-        managers.append(_tl_trust_manager(registry))
-    managers.append(SimpleTrustManager.build(trust_roots=system_roots()))
-    return ValidationContext(trust_manager=_Any(managers),
+    return ValidationContext(trust_manager=_combined_trust(registry),
                              other_certs=system_roots() + (past.certs if past else []),
                              **_timing_args(online, past))
 
@@ -1016,22 +1001,16 @@ def _ts_trust_source(registry, path) -> tuple[bool, str]:
 
 def _contexts(registry, online: bool, past: _Past | None = None,
               ts_past: _Past | None = None):
-    """Candidate (label, signer_vc, ts_vc, uses_tl) setups, in order of preference."""
-    setups = []
+    """Yield candidate (label, signer_vc, ts_vc, uses_tl) setups, in order of preference."""
     certs = past.certs if past else []
     if registry is not None:
         from pyhanko.sign.validation.qualified.tsp import TSPTrustManager
-
-        def tl_vc():
-            return ValidationContext(trust_manager=TSPTrustManager(registry), other_certs=certs,
-                                     **_timing_args(online, past))
-        setups.append(("EU Trusted List", tl_vc(), _ts_context(registry, online, ts_past), True))
-
-    def sys_vc():
-        return ValidationContext(trust_roots=system_roots(), other_certs=certs,
-                                 **_timing_args(online, past))
-    setups.append(("system root store", sys_vc(), _ts_context(registry, online, ts_past), False))
-    return setups
+        vc = ValidationContext(trust_manager=TSPTrustManager(registry), other_certs=certs,
+                               **_timing_args(online, past))
+        yield "EU Trusted List", vc, _ts_context(registry, online, ts_past), True
+    vc = ValidationContext(trust_roots=system_roots(), other_certs=certs,
+                           **_timing_args(online, past))
+    yield "system root store", vc, _ts_context(registry, online, ts_past), False
 
 
 _FORMATS = {
