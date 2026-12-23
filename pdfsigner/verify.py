@@ -849,16 +849,24 @@ def _validate_signature(sig, info: SignatureInfo, registry, online: bool):
     status, vc, label, uses_tl = best
 
     tsv = status.timestamp_validity
+    # Anyone can make a timestamp with any date, so its time only counts if the
+    # timestamp is intact and its authority trusted.
+    trusted_time = None
+    ts_problem = ""  # for the headline
+    info.signing_time = status.signer_reported_dt or sig.self_reported_timestamp
+    info.time_source = "signer's computer clock"
     if tsv is not None:
-        info.signing_time = tsv.timestamp
-        info.time_source = "trusted timestamp"
-        ok = tsv.valid and tsv.intact
         txt = f"Timestamped by {_name(tsv.signing_cert.subject)}"
-        if not ok:
-            txt += " (timestamp is INVALID)"
+        if not (tsv.valid and tsv.intact):
+            ts_problem = "timestamp is invalid"
+            txt += " (timestamp is INVALID, so its time is not used)"
         elif not tsv.trusted:
-            txt += " (timestamp authority not trusted)"
+            ts_problem = "timestamp not trusted"
+            txt += (f" with the time {tsv.timestamp:%Y-%m-%d %H:%M %Z} "
+                    "(timestamp authority not trusted, so this time is not used)")
         else:
+            trusted_time = info.signing_time = tsv.timestamp
+            info.time_source = "trusted timestamp"
             on_tl, source = _ts_trust_source(registry, tsv.validation_path)
             qualified = False
             if on_tl:
@@ -873,16 +881,16 @@ def _validate_signature(sig, info: SignatureInfo, registry, online: bool):
                     else f" (timestamp authority trusted: {source})")
         info.timestamp = txt + "."
     else:
-        info.signing_time = status.signer_reported_dt or sig.self_reported_timestamp
-        info.time_source = "signer's computer clock"
         info.timestamp = "No trusted timestamp; the time comes from the signer's computer."
 
     q_verdict = None
     if uses_tl and status.trusted and status.validation_path is not None:
         try:
             from pyhanko.sign.validation.qualified.assess import QualificationAssessor
+            # Without a trusted time, assess the status now (None): the time the
+            # signer claims could be backdated to before a CA lost its status.
             q = QualificationAssessor(registry).check_entity_cert_qualified(
-                status.validation_path, moment=info.signing_time)
+                status.validation_path, moment=trusted_time)
             q_verdict, info.qualification = _qualification_text(q)
         except Exception as e:
             log.info("qualification assessment failed: %r", e)
@@ -903,10 +911,10 @@ def _validate_signature(sig, info: SignatureInfo, registry, online: bool):
     elif online and registry is not None:
         info.qes = False
 
-    _fill_verdict(info, status, vc, label, online, q_verdict)
+    _fill_verdict(info, status, vc, label, online, q_verdict, ts_problem)
 
 
-def _fill_verdict(info, status, vc, source, online, q_verdict):
+def _fill_verdict(info, status, vc, source, online, q_verdict, ts_problem=""):
     if not status.intact:
         info.verdict, info.headline = ERROR, "Signature is INVALID"
         info.integrity = "The signed content was altered: the document's hash doesn't match."
@@ -929,7 +937,8 @@ def _fill_verdict(info, status, vc, source, online, q_verdict):
         info.verdict, info.headline = ERROR, "Document was modified after signing"
         info.modified = True
         return
-    worst = max((ch_v, tr_v, rv_v), key=_RANK.index)
+    ts_v = WARNING if ts_problem else OK
+    worst = max((ch_v, tr_v, rv_v, ts_v), key=_RANK.index)
     info.verdict = worst
     qes = q_verdict == OK and info.qualification.startswith("Qualified electronic signature")
     if worst == OK:
@@ -941,6 +950,8 @@ def _fill_verdict(info, status, vc, source, online, q_verdict):
         info.headline = "Signature is valid, document annotated after signing"
     elif rv_v != OK:
         info.headline = "Signature is valid, revocation status unknown"
+    elif ts_problem:
+        info.headline = f"Signature is valid, {ts_problem}"
     else:
         info.headline = "Signature is valid, with warnings"
 

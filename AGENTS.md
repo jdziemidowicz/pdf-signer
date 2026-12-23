@@ -172,6 +172,10 @@ There is no automated test suite. Verify changes by running the code:
   certificate. `verify._revocation_problem()` revalidates the path hard-fail
   with the fetched data before "Not revoked" is claimed. A revocation found
   with one trust source is final; don't let the next source overwrite it.
+- **Signing time:** anyone can make a timestamp with any date. Use a
+  timestamp's time (shown as the signing time, or as the moment for the
+  qualification check) only if it is valid, intact and trusted; otherwise the
+  verdict is a warning and qualification is assessed as of now.
 - **Qualification:** pyHanko only assesses qualification in its AdES
   validation flow, so `verify.py` calls `QualificationAssessor` on the
   validation path itself.
