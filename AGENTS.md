@@ -184,6 +184,16 @@ There is no automated test suite. Verify changes by running the code:
   program may have replaced the file, and the user would sign something they
   haven't seen. `config.check_unchanged()` refuses to sign or save over a file
   that changed.
+- **Expired certificates:** `verify._validate_signature()` first validates
+  as of now. Only if a certificate in the chain has expired does it validate
+  again as of a time proven by a *trusted* timestamp (`_Past`): the
+  signature's own, or a later document timestamp that covers it. Never use the
+  signer's claimed time for this. Document timestamps are checked newest first
+  (`_doc_timestamp_statuses`), each one vouching for older ones whose
+  certificates have expired. Revocation then comes only from the document's
+  DSS, ignoring answers issued after the certificate expired (CAs may drop
+  expired certificates). Inconclusive data makes the revocation status
+  unknown (a warning), not the chain untrusted.
 - **Signing time:** anyone can make a timestamp with any date. Use a
   timestamp's time (shown as the signing time, or as the moment for the
   qualification check) only if it is valid, intact and trusted; otherwise the

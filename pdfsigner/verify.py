@@ -4,6 +4,8 @@ Offline mode checks integrity and trust against the system root store.
 Online mode additionally uses the EU Trusted List (eIDAS) as a trust source,
 assesses whether signatures are qualified, and checks certificate revocation
 through OCSP/CRL.
+Certificates that have expired since are validated as of the time a trusted
+timestamp proves, with the revocation data embedded in the document.
 """
 
 from __future__ import annotations
@@ -14,8 +16,8 @@ import io
 import logging
 import os
 import re
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pymupdf
@@ -702,7 +704,11 @@ def _changes_text(status) -> tuple[str, str]:
     return OK, "Only data that doesn't change the content was added after signing."
 
 
-def _trust_text(status, source: str, online: bool) -> tuple[str, str]:
+def _trust_text(status, source: str, online: bool, at: datetime | None) -> tuple[str, str]:
+    if status.trusted and at is not None:
+        return OK, (f"The signer's certificate is trusted ({source}). It has expired since, "
+                    f"but a trusted timestamp proves that the signature existed on "
+                    f"{at:%Y-%m-%d}, when it was valid.")
     if status.trusted:
         return OK, f"The signer's certificate is trusted ({source})."
     if status.revocation_details is not None:
@@ -712,7 +718,8 @@ def _trust_text(status, source: str, online: bool) -> tuple[str, str]:
     if "REVOKED" in name:
         return ERROR, "The signer's certificate has been revoked."
     if "EXPIRED" in name or "OUT_OF_BOUNDS" in name:
-        return WARNING, "The signer's certificate was not valid at the validation time."
+        return WARNING, ("The signer's certificate has expired, and no trusted timestamp "
+                         "proves that the signature was made before that.")
     if status.validation_path is not None:
         return WARNING, (f"The issuer is known ({source}), but the signer's certificate "
                          "couldn't be validated.")
@@ -740,9 +747,11 @@ def _revocation_problem(status, vc) -> str | None:
     if not vc.ocsps and not vc.crls:
         return ("; ".join(str(e) for e in vc.soft_fail_exceptions[:2])
                 or "no revocation information available")
+    past = vc.timing_params.timing_info.point_in_time_validation
     strict = ValidationContext(
         trust_manager=vc.path_builder.trust_manager, other_certs=list(vc.certificate_registry),
-        ocsps=vc.ocsps, crls=vc.crls, allow_fetching=False, revocation_mode="hard-fail")
+        ocsps=vc.ocsps, crls=vc.crls, allow_fetching=False, revocation_mode="hard-fail",
+        moment=vc.moment if past else None, retroactive_revinfo=vc.retroactive_revinfo)
     try:
         asyncio.run(async_validate_path(strict, status.validation_path))
     except Exception as e:
@@ -752,20 +761,26 @@ def _revocation_problem(status, vc) -> str | None:
     return None
 
 
-def _revocation_text(status, vc, online: bool) -> tuple[str, str]:
+def _revocation_text(status, vc, online: bool, at: datetime | None) -> tuple[str, str]:
     rd = status.revocation_details
     if rd is not None:
         when = rd.revocation_date.strftime("%Y-%m-%d %H:%M") if rd.revocation_date else "?"
         reason = getattr(rd.revocation_reason, "human_friendly", "") or ""
         return ERROR, f"REVOKED on {when}" + (f" ({reason})" if reason else "") + "."
-    if not online:
+    if not online and at is None:
         return WARNING, "Not checked (online verification is off)."
     if not status.trusted:
         return WARNING, "Not checked: the certificate chain isn't trusted."
+    if at is not None and not vc.ocsps and not vc.crls:
+        return WARNING, ("Could not be checked: the certificate has expired, and the document "
+                         "contains no revocation data that shows its status when signing.")
     problem = _revocation_problem(status, vc)
     if problem:
         return WARNING, f"Could not be checked: {problem.rstrip('.')}."
     sources = [name for name, found in (("OCSP", vc.ocsps), ("CRL", vc.crls)) if found]
+    if at is not None:
+        return OK, (f"Not revoked on {at:%Y-%m-%d} (checked with the "
+                    + " and ".join(sources) + " data embedded in the document).")
     return OK, "Not revoked (checked online via " + " and ".join(sources) + ")."
 
 
@@ -795,7 +810,96 @@ def _qualification_text(q) -> tuple[str, str]:
 _KU = KeyUsageConstraints(key_usage={"non_repudiation", "digital_signature"})
 
 
-def _ts_context(registry, online: bool) -> ValidationContext:
+@dataclass
+class _Archive:
+    """Certificates and revocation data embedded in the document (DSS). Anyone
+    can add to it, so it only helps to build and check chains: certificates
+    aren't trusted because they are here, and the CAs signed the rest."""
+    certs: list = field(default_factory=list)
+    ocsps: list = field(default_factory=list)
+    crls: list = field(default_factory=list)
+
+
+def _load_archive(reader) -> _Archive:
+    from pyhanko.sign.validation.dss import DocumentSecurityStore
+    from pyhanko.sign.validation.errors import NoDSSFoundError
+    from pyhanko_certvalidator.revinfo.archival import CRLContainer, OCSPContainer
+
+    try:
+        vc = DocumentSecurityStore.read_dss(reader).as_validation_context(
+            {"trust_roots": [], "allow_fetching": False})
+        return _Archive(
+            certs=list(vc.certificate_registry),
+            ocsps=[c for o in vc.ocsps for c in OCSPContainer.load_multi(o)],
+            crls=[CRLContainer(c) for c in vc.crls])
+    except NoDSSFoundError:
+        return _Archive()
+    except Exception as e:
+        log.info("cannot read the embedded validation data: %r", e)
+        return _Archive()
+
+
+@dataclass
+class _Past:
+    """Validate as of `at`, a time that a trusted timestamp proves, instead
+    of now: for certificates that have expired since."""
+    at: datetime
+    certs: list
+    ocsps: list
+    crls: list
+
+    @classmethod
+    def make(cls, at: datetime, status, archive: _Archive, vc) -> "_Past":
+        # CAs may drop expired certificates from their CRLs and OCSP
+        # services, so an answer from after the expiry proves nothing.
+        limit = status.signing_cert.not_valid_after
+
+        def usable(items):
+            return [i for i in items if i.issuance_date and i.issuance_date <= limit]
+        return cls(at, archive.certs + list(vc.certificate_registry),
+                   usable(archive.ocsps), usable(archive.crls))
+
+    def attempts(self):
+        """This, then the same without revocation data: even in soft-fail
+        mode, data that is there but inconclusive (out of date, or only about
+        other certificates of the same CA) fails the whole chain. The status is
+        then unknown, which doesn't make the chain untrusted."""
+        yield self
+        if self.ocsps or self.crls:
+            yield replace(self, ocsps=[], crls=[])
+
+
+def _settled(status) -> bool:
+    """Whether trying again with less revocation data is pointless or wrong."""
+    return status.trusted or status.revocation_details is not None
+
+
+def _timing_args(online: bool, past: _Past | None) -> dict:
+    """ValidationContext arguments for validating now or in the past."""
+    if past is None:
+        return {"allow_fetching": online, "revocation_mode": "soft-fail"}
+    # Revocation data is usually fetched just after signing. "Not revoked"
+    # then also holds for the time of signing, hence retroactive_revinfo.
+    return {"allow_fetching": False, "revocation_mode": "soft-fail", "moment": past.at,
+            "ocsps": past.ocsps, "crls": past.crls, "retroactive_revinfo": True}
+
+
+def _expired(status) -> bool:
+    """Whether validation failed and a certificate in the chain (or the trust
+    in its CA) has expired, so that validating as of an earlier time may help."""
+    path = status.validation_path
+    if (path is None or not (status.intact and status.valid) or status.trusted
+            or status.revocation_details is not None):
+        return False
+    until = path.trust_anchor.trust_qualifiers.valid_until
+    # The root itself isn't checked for expiry
+    ends = [c.not_valid_after for c in path.iter_certs(include_root=False)]
+    if until is not None:
+        ends.append(until)
+    return any(e < datetime.now(timezone.utc) for e in ends)
+
+
+def _ts_context(registry, online: bool, past: _Past | None = None) -> ValidationContext:
     """Validation context for timestamp authorities: they are trusted when
     they are on the EU Trusted List or chain to a system root, whichever
     trust the signer's certificate came from. `_ts_trust_source` tells which."""
@@ -808,8 +912,9 @@ def _ts_context(registry, online: bool) -> ValidationContext:
     if registry is not None:
         managers.append(_tl_trust_manager(registry))
     managers.append(SimpleTrustManager.build(trust_roots=system_roots()))
-    return ValidationContext(trust_manager=_Any(managers), other_certs=system_roots(),
-                             allow_fetching=online, revocation_mode="soft-fail")
+    return ValidationContext(trust_manager=_Any(managers),
+                             other_certs=system_roots() + (past.certs if past else []),
+                             **_timing_args(online, past))
 
 
 def _ts_trust_source(registry, path) -> tuple[bool, str]:
@@ -825,21 +930,23 @@ def _ts_trust_source(registry, path) -> tuple[bool, str]:
     return False, "system root store"
 
 
-def _contexts(registry, online: bool):
+def _contexts(registry, online: bool, past: _Past | None = None,
+              ts_past: _Past | None = None):
     """Candidate (label, signer_vc, ts_vc, uses_tl) setups, in order of preference."""
     setups = []
+    certs = past.certs if past else []
     if registry is not None:
         from pyhanko.sign.validation.qualified.tsp import TSPTrustManager
 
         def tl_vc():
-            return ValidationContext(trust_manager=TSPTrustManager(registry),
-                                     allow_fetching=online, revocation_mode="soft-fail")
-        setups.append(("EU Trusted List", tl_vc(), _ts_context(registry, online), True))
+            return ValidationContext(trust_manager=TSPTrustManager(registry), other_certs=certs,
+                                     **_timing_args(online, past))
+        setups.append(("EU Trusted List", tl_vc(), _ts_context(registry, online, ts_past), True))
 
     def sys_vc():
-        return ValidationContext(trust_roots=system_roots(), allow_fetching=online,
-                                 revocation_mode="soft-fail")
-    setups.append(("system root store", sys_vc(), _ts_context(registry, online), False))
+        return ValidationContext(trust_roots=system_roots(), other_certs=certs,
+                                 **_timing_args(online, past))
+    setups.append(("system root store", sys_vc(), _ts_context(registry, online, ts_past), False))
     return setups
 
 
@@ -886,9 +993,12 @@ def _algorithm_text(signer_info) -> str:
     return f"{kind.upper()}, {digest}"  # ECDSA and DSA have no padding
 
 
-def _validate_signature(sig, info: SignatureInfo, registry, online: bool):
+def _best_status(sig, registry, online: bool, past: _Past | None = None,
+                 ts_past: _Past | None = None):
+    """Validate against each trust source in turn and return (status, signer_vc,
+    ts_vc, label, uses_tl) of the one that says most."""
     best = None
-    for label, svc, tsvc, uses_tl in _contexts(registry, online):
+    for label, svc, tsvc, uses_tl in _contexts(registry, online, past, ts_past):
         status = validate_pdf_signature(sig, signer_validation_context=svc,
                                         ts_validation_context=tsvc, key_usage_settings=_KU)
         # A revocation is final: another trust source that doesn't know the
@@ -899,10 +1009,37 @@ def _validate_signature(sig, info: SignatureInfo, registry, online: bool):
         # about the problem than one that doesn't.
         if final or best is None or (best[0].validation_path is None
                                      and status.validation_path is not None):
-            best = status, svc, label, uses_tl
+            best = status, svc, tsvc, label, uses_tl
         if final:
             break
-    status, vc, label, uses_tl = best
+    return best
+
+
+def _validate_signature(sig, info: SignatureInfo, registry, online: bool,
+                        archive: _Archive, later: datetime | None):
+    """`later` is the time of a trusted document timestamp that covers this
+    signature, if there is one: the signature existed by then."""
+    best = _best_status(sig, registry, online)
+    ts_past = None
+    tsv = best[0].timestamp_validity
+    if later is not None and tsv is not None and _expired(tsv):
+        for ts_past in _Past.make(later, tsv, archive, best[2]).attempts():
+            best = _best_status(sig, registry, online, ts_past=ts_past)
+            tsv = best[0].timestamp_validity
+            if _settled(tsv):
+                break
+    at = None  # when the certificate was validated, if not now
+    if _expired(best[0]):
+        proven = (tsv.timestamp if tsv is not None and tsv.valid and tsv.intact and tsv.trusted
+                  else later)
+        if proven is not None:
+            for past in _Past.make(proven, best[0], archive, best[1]).attempts():
+                retry = _best_status(sig, registry, online, past, ts_past)
+                # If none helps, the certificate had already expired by then
+                if _settled(retry[0]):
+                    best, at = retry, proven
+                    break
+    status, vc, _, label, uses_tl = best
 
     tsv = status.timestamp_validity
     # Anyone can make a timestamp with any date, so its time only counts if the
@@ -943,7 +1080,7 @@ def _validate_signature(sig, info: SignatureInfo, registry, online: bool):
             # Without a trusted time, assess the status now (None): the time the
             # signer claims could be backdated to before a CA lost its status.
             q = QualificationAssessor(registry).check_entity_cert_qualified(
-                status.validation_path, moment=trusted_time)
+                status.validation_path, moment=trusted_time or at)
             q_verdict, info.qualification = _qualification_text(q)
         except Exception as e:
             log.info("qualification assessment failed: %r", e)
@@ -964,10 +1101,10 @@ def _validate_signature(sig, info: SignatureInfo, registry, online: bool):
     elif online and registry is not None:
         info.qes = False
 
-    _fill_verdict(info, status, vc, label, online, q_verdict, ts_problem)
+    _fill_verdict(info, status, vc, label, online, q_verdict, ts_problem, at)
 
 
-def _fill_verdict(info, status, vc, source, online, q_verdict, ts_problem=""):
+def _fill_verdict(info, status, vc, source, online, q_verdict, ts_problem="", at=None):
     if not status.intact:
         info.verdict, info.headline = ERROR, "Signature is INVALID"
         info.integrity = "The signed content was altered: the document's hash doesn't match."
@@ -980,8 +1117,8 @@ def _fill_verdict(info, status, vc, source, online, q_verdict, ts_problem=""):
         return
     info.integrity = "The signature is cryptographically valid and the signed content is intact."
     ch_v, info.changes = _changes_text(status)
-    tr_v, info.trust = _trust_text(status, source, online)
-    rv_v, info.revocation = _revocation_text(status, vc, online)
+    tr_v, info.trust = _trust_text(status, source, online, at)
+    rv_v, info.revocation = _revocation_text(status, vc, online, at)
 
     if rv_v == ERROR:
         info.verdict, info.headline = ERROR, "Signer's certificate is revoked"
@@ -1009,8 +1146,40 @@ def _fill_verdict(info, status, vc, source, online, q_verdict, ts_problem=""):
         info.headline = "Signature is valid, with warnings"
 
 
-def _validate_doc_timestamp(sig, info: SignatureInfo, registry, online: bool):
-    status = validate_pdf_timestamp(sig, validation_context=_ts_context(registry, online))
+def _doc_timestamp_statuses(sigs, registry, online: bool, archive: _Archive):
+    """Validate the document timestamps, newest first: each one that is
+    trusted proves that everything it covers existed at its time, so an older
+    one whose certificate has expired since can be validated as of then.
+    Returns ({index: status or exception}, {index: time by which a trusted
+    later timestamp proves signature `index` existed})."""
+    statuses, later = {}, {}
+    proven = None  # (revision, time) of the oldest trusted timestamp so far
+    for i in range(len(sigs) - 1, -1, -1):
+        sig = sigs[i]
+        if proven is not None and sig.signed_revision < proven[0]:
+            later[i] = proven[1]
+        if sig.sig_object_type != "/DocTimeStamp":
+            continue
+        try:
+            vc = _ts_context(registry, online)
+            status = validate_pdf_timestamp(sig, validation_context=vc)
+            if i in later and _expired(status):
+                for past in _Past.make(later[i], status, archive, vc).attempts():
+                    status = validate_pdf_timestamp(
+                        sig, validation_context=_ts_context(registry, online, past))
+                    if _settled(status):
+                        break
+        except Exception as e:
+            statuses[i] = e
+            continue
+        statuses[i] = status
+        if (status.intact and status.valid and status.trusted and status.coverage in
+                (SignatureCoverageLevel.ENTIRE_FILE, SignatureCoverageLevel.ENTIRE_REVISION)):
+            proven = sig.signed_revision, status.timestamp
+    return statuses, later
+
+
+def _fill_doc_timestamp(status, info: SignatureInfo, registry):
     info.signing_time = status.timestamp
     info.time_source = "document timestamp"
     if not (status.intact and status.valid):
@@ -1057,8 +1226,10 @@ def inspect(path: str, online: bool = False, data: bytes | None = None) -> Inspe
             no_eu_signer = True
 
     ltv = has_ltv_data(reader)
+    archive = _load_archive(reader)
+    ts_statuses, later = _doc_timestamp_statuses(sigs, registry, online, archive)
     results = []
-    for sig in sigs:
+    for i, sig in enumerate(sigs):
         is_ts = sig.sig_object_type == "/DocTimeStamp"
         info = SignatureInfo(field_name=sig.field_name or "",
                              kind="timestamp" if is_ts else "signature")
@@ -1098,9 +1269,11 @@ def inspect(path: str, online: bool = False, data: bytes | None = None) -> Inspe
             info.error = f"Cannot read the signer's certificate: {e}"
         try:
             if is_ts:
-                _validate_doc_timestamp(sig, info, registry, online)
+                if isinstance(ts_statuses[i], Exception):
+                    raise ts_statuses[i]
+                _fill_doc_timestamp(ts_statuses[i], info, registry)
             else:
-                _validate_signature(sig, info, registry, online)
+                _validate_signature(sig, info, registry, online, archive, later.get(i))
         except Exception as e:
             log.info("validation of %s failed: %r", info.field_name, e)
             info.verdict = ERROR

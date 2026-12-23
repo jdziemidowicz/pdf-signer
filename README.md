@@ -96,6 +96,6 @@ Run with `PDF_SIGNER_LOG=info pdf-signer` to see driver errors.
 
 - Encrypted or password-protected PDFs are not supported.
 - The archival timestamp chain (B-LTA) isn't renewed automatically.
-- Signature checking covers the signature as made (PAdES-B); signed
-  revocation data embedded in a document (PAdES-LT/LTA) isn't used, the
-  current status is fetched online instead.
+- Revocation data embedded in a document (PAdES-LT/LTA) is used only once a
+  certificate has expired and a trusted timestamp proves that the signature
+  is older. Until then the current status is fetched online instead.
