@@ -1,4 +1,4 @@
-APP_ID = "io.github.pdfsigner.PdfSigner"
+APP_ID = "pl.awk.pdfsigner.PdfSigner"
 APP_NAME = "PDF Signer"
 VERSION = "1.0.0"
 

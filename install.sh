@@ -31,8 +31,8 @@ cat > "$BIN" <<EOS
 exec "$PREFIX/venv/bin/python" -s -c 'import sys; sys.path.insert(0, "$PREFIX"); from pdfsigner.app import main; sys.exit(main())' "\$@"
 EOS
 chmod +x "$BIN"
-sed "s|@BIN@|$BIN|" "$SRC/pdf-signer.desktop" > "$APPS/io.github.pdfsigner.PdfSigner.desktop"
-cp "$SRC/pdfsigner/data/icon.png" "$ICONS/io.github.pdfsigner.PdfSigner.png"
+sed "s|@BIN@|$BIN|" "$SRC/pdf-signer.desktop" > "$APPS/pl.awk.pdfsigner.PdfSigner.desktop"
+cp "$SRC/pdfsigner/data/icon.png" "$ICONS/pl.awk.pdfsigner.PdfSigner.png"
 update-desktop-database "$APPS" 2>/dev/null || true
 gtk-update-icon-cache -q "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor" 2>/dev/null || true
 

@@ -37,7 +37,7 @@ def _schema():
     if _SCHEMA is None:
         s = Secret.SchemaAttributeType.STRING
         _SCHEMA = Secret.Schema.new(
-            "io.github.pdfsigner.PdfSigner.Pin", Secret.SchemaFlags.NONE,
+            "pl.awk.pdfsigner.PdfSigner.Pin", Secret.SchemaFlags.NONE,
             {"token-label": s, "token-serial": s, "certificate": s})
     return _SCHEMA
 
