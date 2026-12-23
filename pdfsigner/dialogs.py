@@ -724,6 +724,10 @@ class SignaturesDialog(Adw.Dialog):
                              ("Contact", s.contact)):
             if value:
                 g.add(_prop_row(title, value))
+        if s.format:
+            g.add(_prop_row("Format", s.format, 2))
+        if s.algorithm:
+            g.add(_prop_row("Signature algorithm", s.algorithm, 2))
         if s.integrity:
             g.add(_prop_row("Integrity", s.integrity, 3))
         if s.changes:
@@ -758,8 +762,6 @@ class SignaturesDialog(Adw.Dialog):
                 ("Key usage", ", ".join(c.key_usage) or "Not restricted"),
                 ("SHA-256 fingerprint", c.sha256),
             ]
-            if s.md_algorithm:
-                rows.append(("Digest algorithm", s.md_algorithm))
             if s.chain:
                 rows.append(("Other embedded certificates", "\n".join(s.chain)))
             for title, value in rows:

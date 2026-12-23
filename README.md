@@ -27,8 +27,9 @@ much like "Sign with certificate" in Adobe Acrobat Reader.
   modified after signing or has an invalid signature (red), whether any
   signature is not a qualified electronic signature (orange), or that all are
   valid QES (green). QES needs online verification.
-- Shows details of existing signatures (menu → Signatures…): integrity, changes
-  after signing, signer certificate. With online verification (on by default,
+- Shows details of existing signatures (menu → Signatures…): format (PAdES
+  or older PKCS#7), algorithm and padding scheme, integrity, changes after
+  signing, signer certificate. With online verification (on by default,
   Preferences → Verification) it also trusts CAs on the EU Trusted List
   (eIDAS), says whether a signature is a qualified electronic signature (QES)
   and checks revocation through OCSP/CRL. This contacts ec.europa.eu, the

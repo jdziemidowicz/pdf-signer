@@ -13,6 +13,7 @@ import hashlib
 import io
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -282,7 +283,8 @@ class SignatureInfo:
     revocation: str = ""
     ltv: str = ""
     timestamp: str = ""
-    md_algorithm: str = ""
+    format: str = ""  # PAdES (CAdES) or plain PKCS#7, from /SubFilter
+    algorithm: str = ""  # key type, padding scheme and hash
     cert: CertDetails | None = None
     chain: list[str] = field(default_factory=list)
     error: str = ""
@@ -759,6 +761,49 @@ def _contexts(registry, online: bool):
     return setups
 
 
+_FORMATS = {
+    "/ETSI.CAdES.detached": "PAdES (CAdES)",
+    "/adbe.pkcs7.detached": "PKCS#7 (older format)",
+    "/adbe.pkcs7.sha1": "PKCS#7 with SHA-1 (obsolete format)",
+    "/adbe.x509.rsa_sha1": "PKCS#1 with SHA-1 (obsolete format)",
+    "/ETSI.RFC3161": "RFC 3161 timestamp",
+}
+
+
+def _format_text(sig_object) -> str:
+    sub = str(sig_object.get("/SubFilter", "") or "")
+    if not sub:
+        return "Not stated in the document"
+    return f"{_FORMATS.get(sub, 'Unknown format')}, {sub.lstrip('/')}"
+
+
+def _hash_name(name: str) -> str:
+    name = name.upper()
+    if name.startswith("SHA3_"):
+        return name.replace("_", "-")
+    return re.sub(r"^SHA(?=\d)", "SHA-", name).replace("_", "/")
+
+
+def _algorithm_text(signer_info) -> str:
+    """Key type, padding scheme and hash, as the CMS signer info states them."""
+    alg = signer_info["signature_algorithm"]
+    digest = _hash_name(signer_info["digest_algorithm"]["algorithm"].native)
+    try:
+        kind = alg.signature_algo
+    except ValueError:  # not known to asn1crypto
+        return f"{alg['algorithm'].native}, {digest}"
+    if kind == "rsassa_pkcs1v15":
+        return f"RSA, PKCS#1 v1.5 padding, {digest}"
+    if kind == "rsassa_pss":
+        params = alg["parameters"]
+        text = f"RSA, PSS padding, {_hash_name(params['hash_algorithm']['algorithm'].native)}"
+        mgf = _hash_name(params["mask_gen_algorithm"]["parameters"]["algorithm"].native)
+        return f"{text} (MGF1 with {mgf}, {params['salt_length'].native}-byte salt)"
+    if kind in ("ed25519", "ed448"):  # the hash is part of the scheme
+        return kind.capitalize()
+    return f"{kind.upper()}, {digest}"  # ECDSA and DSA have no padding
+
+
 def _validate_signature(sig, info: SignatureInfo, registry, online: bool):
     status = vc = label = None
     uses_tl = False
@@ -797,8 +842,6 @@ def _validate_signature(sig, info: SignatureInfo, registry, online: bool):
         info.signing_time = status.signer_reported_dt or sig.self_reported_timestamp
         info.time_source = "signer's computer clock"
         info.timestamp = "No trusted timestamp; the time comes from the signer's computer."
-
-    info.md_algorithm = (status.md_algorithm or "").upper().replace("SHA", "SHA-")
 
     q_verdict = None
     if uses_tl and status.trusted and status.validation_path is not None:
@@ -928,6 +971,11 @@ def inspect(path: str, online: bool = False) -> InspectResult:
                 MDPPerm.ANNOTATE: "Only filling in forms, commenting and adding "
                                   "signatures is allowed.",
             }.get(level, "")
+        info.format = _format_text(so)
+        try:
+            info.algorithm = _algorithm_text(sig.signer_info)
+        except Exception as e:
+            log.info("cannot read the algorithm of %s: %r", info.field_name, e)
         loc = locations.get(info.field_name)
         if loc:
             info.page, info.rect = loc
