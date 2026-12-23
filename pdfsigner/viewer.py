@@ -24,7 +24,7 @@ TEXTURE_CACHE = 12  # rendered pages kept
 # the stamp font (signing.font_path) and its fallbacks
 PREVIEW_FONT = "DejaVu Sans, Noto Sans, Liberation Sans, Sans"
 MIN_W, MIN_H = 30.0, 15.0  # points
-DEFAULT_BOX = (160.0, 40.0)  # points; later clicks reuse the last box size
+DEFAULT_BOX = (160.0, 40.0)  # points; later clicks reuse the last box size until it is removed
 
 
 def _rgba(spec: str) -> Gdk.RGBA:

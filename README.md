@@ -54,7 +54,8 @@ To run from the source tree without installing, use `./run.sh [file.pdf]`.
 1. Open a PDF (button, Ctrl+O, or drag and drop).
 2. Scroll to the page you want and **click** on it to drop a signature box,
    or **drag** to draw one. Drag the box to move it, drag its corner to
-   resize it, press Delete to remove it.
+   resize it, press Delete or Esc to remove it and go back to the default
+   size.
 3. Press **Sign…** (Ctrl+S). Pick the certificate, enter the PIN and press
    **Sign**. The signature is added to the open file itself; earlier
    signatures in it stay valid.

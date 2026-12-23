@@ -20,7 +20,7 @@ from . import pinstore, signing
 from . import token as tok
 from .config import APPEARANCE_IMAGE, APPEARANCE_TEXT, Config
 from .dialogs import PreferencesDialog, SignaturesDialog, SignDialog, TokenScanner, _filter, _filters, friendly_error, show_error
-from .viewer import PageView
+from .viewer import DEFAULT_BOX, PageView
 
 log = logging.getLogger(__name__)
 
@@ -197,6 +197,7 @@ class MainWindow(Adw.ApplicationWindow):
     def _on_key(self, _ctl, keyval, _code, _state):
         if keyval in (Gdk.KEY_Delete, Gdk.KEY_Escape, Gdk.KEY_BackSpace) and self.view.has_selection():
             self.view.clear_selection()
+            self.view.default_size = DEFAULT_BOX  # forget the box size too
             return True
         return False
 
