@@ -239,9 +239,9 @@ class MainWindow(Adw.ApplicationWindow):
     def refresh_preview(self):
         c = self.config
         mode = signing.effective_appearance(c.appearance, c.image_path)
-        lines = ["Digitally signed by", self._signer_preview_name()]
-        if c.show_date:
-            lines.append(GLib.DateTime.new_now_local().format("%Y-%m-%d %H:%M %Z"))
+        when = (GLib.DateTime.new_now_local().format(signing.STAMP_TIME_FORMAT)
+                if c.show_date else None)
+        lines = signing.stamp_lines(self._signer_preview_name(), when)
         self.view.set_stamp_preview(c.image_path, mode != APPEARANCE_TEXT,
                                     mode != APPEARANCE_IMAGE, lines)
 

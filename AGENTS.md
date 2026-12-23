@@ -80,11 +80,13 @@ There is no automated test suite. Verify changes by running the code:
   don't run hinting, so check with a hinting rasterizer (e.g. Pillow's
   `ImageFont.truetype` at 11–16 px) after touching font code. Bump the cache
   file name when the conversion changes.
-- **Stamp preview:** `PageView` draws the box with the same sizing as
-  `signing.build_stamp_style()` (whole-point font size, 1.2 leading, shrink
-  to fit the width, image centred and faded behind the text). Change both
-  together. The text box needs `box_layout_rule` with zero margins: pyHanko's
-  default adds 10 pt around the text and then shrinks everything into the box.
+- **Stamp preview:** `PageView` and `signing.build_stamp_style()` share the
+  text, font size, leading, margin and image opacity (`stamp_lines()`,
+  `stamp_font()` and the constants in `signing.py`). The rest of the layout
+  exists in both, so change it together: shrinking the text to fit the width,
+  and the image centred behind it. The text box needs `box_layout_rule` with
+  zero margins: pyHanko's default adds 10 pt around the text and then shrinks
+  everything into the box.
 - **Raw RSA mechanism:** some cards (e.g. CardOS 5.3) don't support
   `CKM_SHA256_RSA_PKCS`. `token.use_raw_mechanism()` detects this, and the
   signer then hashes on the host and signs with `CKM_RSA_PKCS`.

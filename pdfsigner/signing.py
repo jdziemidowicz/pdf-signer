@@ -34,6 +34,8 @@ log = logging.getLogger(__name__)
 DATA_DIR = Path(__file__).parent / "data"
 # Opacity of the stamp image when text is drawn over it (also in the preview)
 IMAGE_BEHIND_TEXT_OPACITY = 0.3
+STAMP_MARGIN = 2  # points around the stamp's image and text
+STAMP_TIME_FORMAT = "%Y-%m-%d %H:%M %Z"
 _SYSTEM_FONTS = [
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
@@ -183,11 +185,19 @@ def _esc(s: str) -> str:
     return s.replace("%", "%%")
 
 
-def stamp_text(signer_name: str, req: SignRequest) -> str:
-    lines = ["Digitally signed by", _esc(signer_name)]
-    if req.show_date:
-        lines.append("%(ts)s")
-    return "\n".join(lines)
+def stamp_lines(signer_name: str, when: str | None) -> list[str]:
+    """The stamp's text (also in the preview); `when` is None to leave out the date."""
+    lines = ["Digitally signed by", signer_name]
+    if when is not None:
+        lines.append(when)
+    return lines
+
+
+def stamp_font(box_h: float, n_lines: int) -> tuple[int, int]:
+    """(font size, leading) in whole points for a box `box_h` points high as
+    displayed (also in the preview). The text is then shrunk to fit the width."""
+    size = max(4, min(14, int((box_h - 2 * STAMP_MARGIN) / (n_lines * 1.25))))
+    return size, round(size * 1.2)
 
 
 class _RotatedStamp(AppearanceContent):
@@ -237,9 +247,8 @@ def effective_appearance(appearance: str, image_path: str) -> str:
     return appearance if image_path else APPEARANCE_TEXT
 
 
-def build_stamp_style(req: SignRequest, box_w: float, box_h: float, n_lines: int):
-    """Build the appearance for a box of display size box_w x box_h points."""
-    margin = 2
+def build_stamp_style(req: SignRequest, box_h: float, signer_name: str):
+    """Build the appearance for a box displayed box_h points high."""
     image_path = req.image_path
     mode = effective_appearance(req.appearance, image_path)
 
@@ -255,7 +264,7 @@ def build_stamp_style(req: SignRequest, box_w: float, box_h: float, n_lines: int
             background_layout=layout.SimpleBoxLayoutRule(
                 x_align=layout.AxisAlignment.ALIGN_MID,
                 y_align=layout.AxisAlignment.ALIGN_MID,
-                margins=layout.Margins.uniform(margin),
+                margins=layout.Margins.uniform(STAMP_MARGIN),
                 inner_content_scaling=layout.InnerScaling.STRETCH_TO_FIT,
             ),
         )
@@ -263,13 +272,13 @@ def build_stamp_style(req: SignRequest, box_w: float, box_h: float, n_lines: int
     if mode == APPEARANCE_IMAGE:
         return StaticStampStyle(border_width=0, **background)
 
-    # Font size from the box height; the layout additionally shrinks to fit width
-    inner_h = box_h - 2 * margin
-    font_size = max(4, min(14, int(inner_h / (n_lines * 1.25))))
+    # pyHanko fills in %(ts)s
+    lines = stamp_lines(_esc(signer_name), "%(ts)s" if req.show_date else None)
+    font_size, leading = stamp_font(box_h, len(lines))
     text_style = TextBoxStyle(
         font=GlyphAccumulatorFactory(font_path()),
         font_size=font_size,
-        leading=int(round(font_size * 1.2)) or None,
+        leading=leading,
         border_width=0,
         # pyHanko's default puts 10 pt around the text, and the result is then
         # shrunk into the box: the text came out much smaller than previewed.
@@ -281,12 +290,14 @@ def build_stamp_style(req: SignRequest, box_w: float, box_h: float, n_lines: int
     )
 
     return TextStampStyle(
+        stamp_text="\n".join(lines),
+        timestamp_format=STAMP_TIME_FORMAT,
         text_box_style=text_style,
         border_width=0,
         inner_content_layout=layout.SimpleBoxLayoutRule(
             x_align=layout.AxisAlignment.ALIGN_MIN,
             y_align=layout.AxisAlignment.ALIGN_MID,
-            margins=layout.Margins.uniform(margin),
+            margins=layout.Margins.uniform(STAMP_MARGIN),
         ),
         **background,
     )
@@ -383,14 +394,9 @@ def sign(req: SignRequest) -> list[str]:
         signer_name = entry.subject_name
 
         rotation = pl.rotation % 360
-        box_w, box_h = abs(pl.x2 - pl.x1), abs(pl.y2 - pl.y1)
-        if rotation in (90, 270):
-            box_w, box_h = box_h, box_w  # size as seen on screen
-        text = stamp_text(signer_name, req)
-        style = build_stamp_style(req, box_w, box_h, text.count("\n") + 1)
-        if isinstance(style, TextStampStyle):
-            style = dataclasses.replace(style, stamp_text=text,
-                                        timestamp_format="%Y-%m-%d %H:%M %Z")
+        # height as seen on screen
+        box_h = abs(pl.x2 - pl.x1) if rotation in (90, 270) else abs(pl.y2 - pl.y1)
+        style = build_stamp_style(req, box_h, signer_name)
         if rotation:
             style = _rotating_style(style, rotation)
 

@@ -15,7 +15,8 @@ import bisect
 import pymupdf
 from gi.repository import Gdk, GLib, GObject, Graphene, Gsk, Gtk, Pango
 
-from .signing import IMAGE_BEHIND_TEXT_OPACITY, Placement
+from .signing import (IMAGE_BEHIND_TEXT_OPACITY, STAMP_MARGIN, Placement, stamp_font,
+                      stamp_lines)
 
 HANDLE = 12  # px, resize handle size
 PAD = 16  # px around the pages
@@ -84,7 +85,7 @@ class PageView(Gtk.Widget):
         self.locked = False  # the document can't be signed: no new boxes
         self.stamp_texture: Gdk.Texture | None = None
         self.show_text = True
-        self.preview_lines = ["Digitally signed by", "Your Name", "…"]
+        self.preview_lines = stamp_lines("Your Name", "…")
         self._highlight = None  # (page, (x0, y0, x1, y1)) in displayed points
         self._highlight_timer = 0
 
@@ -435,7 +436,7 @@ class PageView(Gtk.Widget):
         r = _rect(x, y, w, h)
         snapshot.append_color(_rgba("rgba(53,132,228,0.12)"), r)
 
-        pad = 2 * z
+        pad = STAMP_MARGIN * z
         if self.stamp_texture:
             tw, th = self.stamp_texture.get_width(), self.stamp_texture.get_height()
             avail_w = w - 2 * pad
@@ -448,11 +449,9 @@ class PageView(Gtk.Widget):
             snapshot.pop()
 
         if self.show_text:
-            # Same sizing as signing.build_stamp_style: whole points, leading
-            # 1.2 x the size, everything shrunk together to fit the width.
+            # As in the signed stamp, everything is shrunk together to fit the width
             n = len(self.preview_lines)
-            size_pt = max(4, min(14, int((h / z - 4) / (n * 1.25))))
-            lead_pt = round(size_pt * 1.2) or size_pt
+            size_pt, lead_pt = stamp_font(self.selection[3], n)
             fd = Pango.FontDescription.from_string(PREVIEW_FONT)
 
             def layouts(px):
