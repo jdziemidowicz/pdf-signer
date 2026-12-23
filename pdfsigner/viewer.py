@@ -73,6 +73,7 @@ class PageView(Gtk.Widget):
         self.zoom = 1.0
         self._sizes: list[tuple[float, float]] = []  # displayed page sizes in points
         self._tops: list[float] = []  # page tops in px at the current zoom
+        self._height = 0.0  # of all pages with gaps, in px
         self._textures: dict[int, tuple[float, Gdk.Texture]] = {}  # page -> (scale, tex)
         self.vadj: Gtk.Adjustment | None = None
         self._pending_scroll = None  # (page, y in points, px above it), set after layout

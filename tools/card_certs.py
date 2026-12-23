@@ -39,6 +39,7 @@ class Cert:
     number: int
     slot_id: int
     token_label: str
+    token_serial: str
     cert_id: bytes
     label: str
     cert: x509.Certificate
@@ -129,15 +130,29 @@ def read_private_keys(session) -> list[Key]:
     return keys
 
 
-def get_token(module: str, slot_id: int):
-    lib = tk.load_module(module)
-    slot = next(s for s in lib.get_slots(token_present=True) if s.slot_id == slot_id)
-    return slot.get_token()
+def token_entry(module: str, cert: Cert) -> tk.CertEntry:
+    """What identifies the token that `cert` was listed from."""
+    return tk.CertEntry(module=module, slot_id=cert.slot_id, token_label=cert.token_label,
+                        token_serial=cert.token_serial, protected_auth=False, cert=cert.cert)
 
 
-def login(token, rw: bool = False):
+def find_token(entry: tk.CertEntry):
+    """The token of `entry`, or None. Slot ids can move to another card when
+    readers are re-plugged, so this also checks the label, serial and
+    certificate, as the app does."""
+    try:
+        return tk._token_for(tk.load_module(entry.module), entry)
+    except (RuntimeError, pkcs11.PKCS11Error) as e:
+        print(f"Cannot use the token: {str(e) or type(e).__name__}", file=sys.stderr)
+        return None
+
+
+def login(entry: tk.CertEntry, rw: bool = False):
     """Ask for the user PIN and open a session. Returns None on failure."""
-    label = (token.label or "Token").strip()
+    token = find_token(entry)
+    if token is None:
+        return None
+    label = entry.token_label
     if token.flags & TokenFlag.USER_PIN_LOCKED:
         print("The user PIN is blocked. Unblock it with the PUK first.", file=sys.stderr)
         return None
@@ -148,6 +163,11 @@ def login(token, rw: bool = False):
     pin = getpass.getpass(f"User PIN for {label}: ")
     if not pin:
         print("No PIN entered.", file=sys.stderr)
+        return None
+    # Look again: the card may have been swapped while the PIN was typed, and a
+    # PIN sent to the wrong card counts as a failed attempt there.
+    token = find_token(entry)
+    if token is None:
         return None
     try:
         return token.open(rw=rw, user_pin=pin)
@@ -209,14 +229,14 @@ def load_certs(module: str) -> list[Cert]:
             print(f"Slot {slot.slot_id}: cannot read the token ({type(e).__name__})",
                   file=sys.stderr)
             continue
-        label = (token.label or "Token").strip()
+        label, serial = tk._token_ident(token)
         seen = set()
         for cert, cid, clabel in objects:
             der = cert.dump()
             if (der, cid) in seen:
                 continue
             seen.add((der, cid))
-            found.append(Cert(0, slot.slot_id, label, cid, clabel, cert, der))
+            found.append(Cert(0, slot.slot_id, label, serial, cid, clabel, cert, der))
     found.sort(key=lambda c: (c.slot_id, c.is_ca, c.not_after))
     for i, c in enumerate(found, 1):
         c.number = i
@@ -298,7 +318,11 @@ def delete(certs: list[Cert], args) -> int:
         print("Nothing was deleted.")
         return 1
 
-    token = get_token(args.module, targets[0].slot_id)
+    entry = token_entry(args.module, targets[0])
+    token = find_token(entry)
+    if token is None:
+        print("Nothing was deleted.", file=sys.stderr)
+        return 1
     if token.flags & TokenFlag.USER_PIN_LOCKED:
         print("The user PIN is blocked. Unblock it with the PUK first.", file=sys.stderr)
         return 1
@@ -309,7 +333,7 @@ def delete(certs: list[Cert], args) -> int:
         path.write_bytes(t.der)
         print(f"Saved a copy of #{t.number} to {path}")
 
-    session = login(token, rw=True)
+    session = login(entry, rw=True)
     if session is None:
         print("Nothing was deleted.", file=sys.stderr)
         return 1
@@ -373,20 +397,23 @@ def main() -> int:
     print_list(certs, verbose)
     if not getattr(args, "keys", False):
         return 0
-    slots = sorted({c.slot_id for c in certs})
-    if not slots:
-        slots = [s.slot_id for s in tk.load_module(args.module).get_slots(token_present=True)]
+    entries = {c.slot_id: token_entry(args.module, c) for c in certs}
+    if not entries:
+        for slot in tk.load_module(args.module).get_slots(token_present=True):
+            label, serial = tk._token_ident(slot.get_token())
+            entries[slot.slot_id] = tk.CertEntry(
+                module=args.module, slot_id=slot.slot_id, token_label=label,
+                token_serial=serial, protected_auth=False)
     status = 0
-    for slot_id in slots:
-        token = get_token(args.module, slot_id)
-        session = login(token)
+    for slot_id, entry in sorted(entries.items()):
+        session = login(entry)
         if session is None:
             status = 1
             continue
         with session:
             keys = read_private_keys(session)
-        if len(slots) > 1:
-            print(f"Token: {(token.label or 'Token').strip()} (slot {slot_id})")
+        if len(entries) > 1:
+            print(f"Token: {entry.token_label} (slot {slot_id})")
         print_keys(keys, [c for c in certs if c.slot_id == slot_id], verbose)
     return status
 
