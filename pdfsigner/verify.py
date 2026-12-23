@@ -292,6 +292,9 @@ class SignatureInfo:
     changes: str = ""
     locks: str = ""  # what this signature allows afterwards, if it restricts it
     qes: bool | None = None  # qualified electronic signature; None if not assessed
+    # The certificate has expired, and only the signer's own clock says that this
+    # was made before that, as a QES. Never a proven one, so qes stays None.
+    qes_unproven: bool = False
     modified: bool = False  # the signed content was changed or tampered with
     trust: str = ""
     qualification: str = ""
@@ -777,6 +780,8 @@ def _revocation_text(status, vc, online: bool, at: datetime | None) -> tuple[str
         return ERROR, f"REVOKED on {when}" + (f" ({reason})" if reason else "") + "."
     if not online and at is None:
         return WARNING, "Not checked (online verification is off)."
+    if _expired(status):
+        return WARNING, "Not checked: the certificate has expired."
     if not status.trusted:
         return WARNING, "Not checked: the certificate chain isn't trusted."
     if at is not None and not vc.ocsps and not vc.crls:
@@ -1078,6 +1083,31 @@ def _best_status(sig, registry, online: bool, past: _Past | None = None,
     return best
 
 
+def _claimed_time(sig, status) -> datetime | None:
+    """The signing time according to the signer's computer."""
+    when = status.signer_reported_dt or sig.self_reported_timestamp
+    if when is not None and when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when
+
+
+def _claimed_status(sig, best, registry, online: bool, archive: _Archive,
+                    ts_past: _Past | None):
+    """For an expired certificate when no trusted timestamp proves the signing
+    time: like `best`, but as of the time the signer claims, or None if the
+    chain wasn't trusted then either. The signer can claim any time, so this
+    may only be used to say what the signature would be if it were true, or
+    that the certificate had been revoked."""
+    when = _claimed_time(sig, best[0])
+    if when is None:
+        return None
+    for past in _Past.make(when, best[0], archive, best[1]).attempts():
+        retry = _best_status(sig, registry, online, past, ts_past)
+        if _settled(retry[0]):
+            return retry
+    return None
+
+
 def _validate_signature(sig, info: SignatureInfo, registry, online: bool,
                         archive: _Archive, later: datetime | None):
     """`later` is the time of a trusted document timestamp that covers this
@@ -1092,6 +1122,7 @@ def _validate_signature(sig, info: SignatureInfo, registry, online: bool,
             if _settled(tsv):
                 break
     at = None  # when the certificate was validated, if not now
+    claimed = None  # like best, as of the time the signer claims (never proves anything)
     if _expired(best[0]):
         proven = (tsv.timestamp if tsv is not None and tsv.valid and tsv.intact and tsv.trusted
                   else later)
@@ -1102,6 +1133,10 @@ def _validate_signature(sig, info: SignatureInfo, registry, online: bool,
                 if _settled(retry[0]):
                     best, at = retry, proven
                     break
+        else:
+            claimed = _claimed_status(sig, best, registry, online, archive, ts_past)
+            if claimed is not None and claimed[0].revocation_details is not None:
+                best, claimed = claimed, None
     status, vc, _, label, uses_tl = best
 
     tsv = status.timestamp_validity
@@ -1149,6 +1184,21 @@ def _validate_signature(sig, info: SignatureInfo, registry, online: bool,
         except Exception as e:
             log.info("qualification assessment failed: %r", e)
             info.qualification = f"Could not be assessed: {e}"
+    elif claimed is not None and claimed[4]:
+        when = _claimed_time(sig, status)
+        try:
+            from pyhanko.sign.validation.qualified.assess import QualificationAssessor
+            q = QualificationAssessor(registry).check_entity_cert_qualified(
+                claimed[0].validation_path, moment=when)
+            info.qes_unproven, text = _qualification_text(q)
+            if not info.qes_unproven:
+                info.qes = False
+            info.qualification = (f"{text} This is the status on {when:%Y-%m-%d}, the signing "
+                                  "date according to the signer's computer. No trusted "
+                                  "timestamp proves that date.")
+        except Exception as e:
+            log.info("qualification assessment failed: %r", e)
+            info.qualification = f"Could not be assessed: {e}"
     elif status.revocation_details is not None:
         info.qes = False
         info.qualification = "Not assessed: the signer's certificate has been revoked."
@@ -1190,6 +1240,8 @@ def _fill_verdict(info, status, vc, source, online, ts_problem="", at=None):
     if worst == OK:
         info.headline = ("Qualified electronic signature is valid" if info.qes
                          else "Signature is valid")
+    elif info.qes_unproven:
+        info.headline = "QES, but certificate expired and signing date not proven"
     elif tr_v != OK:
         info.headline = "Signature is valid, signer identity not verified"
     elif ch_v == WARNING:

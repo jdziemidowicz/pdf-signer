@@ -200,7 +200,10 @@ There is no automated test suite. Verify changes by running the code:
   as of now. Only if a certificate in the chain has expired does it validate
   again as of a time proven by a *trusted* timestamp (`_Past`): the
   signature's own, or a later document timestamp that covers it. Never use the
-  signer's claimed time for this. Document timestamps are checked newest first
+  signer's claimed time for this. Without a proven time, `_claimed_status()`
+  does validate as of the claimed time, but only to say in the qualification
+  text and headline what the signature would be (`qes_unproven`). `qes` stays
+  None then and the verdict a warning, never green. Document timestamps are checked newest first
   (`_doc_timestamp_statuses`), each one vouching for older ones whose
   certificates have expired. Revocation then comes only from the document's
   DSS, ignoring answers issued after the certificate expired (CAs may drop
