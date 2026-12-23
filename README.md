@@ -18,9 +18,11 @@ much like "Sign with certificate" in Adobe Acrobat Reader.
   are allowed afterwards. A locked document opens with a notice and can't be
   signed again.
 - Optional RFC 3161 timestamp server.
+- Optional archival timestamp over the whole document (PAdES B-LTA, off by
+  default). Acrobat Reader lists it as a separate entry.
 - Long-term validation (LTV, on by default): CA certificates and OCSP/CRL
-  responses are embedded when signing (PAdES B-LT; B-LTA with a timestamp
-  server), so Acrobat Reader reports the signature as LTV enabled. Documents
+  responses are embedded when signing (PAdES B-LT with a timestamp server),
+  so Acrobat Reader reports the signature as LTV enabled. Documents
   that are already signed can get the same data from the Signatures dialog.
 - Supports PIN pad readers (protected authentication path).
 - When a signed document opens, the banner says at a glance whether it was

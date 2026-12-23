@@ -34,6 +34,9 @@ class Config:
     online_checks: bool = True
     # Embed long-term validation data (certificates, OCSP/CRL) when signing
     ltv: bool = True
+    # Also add a document timestamp for archiving (PAdES B-LTA). Needs ltv and
+    # tsa_url. Acrobat lists it as a separate entry next to the signature.
+    archive_timestamp: bool = False
     # Save the PIN in the desktop keyring after signing (last choice in the dialog)
     remember_pin: bool = False
     # Last used box size in PDF points, reused for click-to-place

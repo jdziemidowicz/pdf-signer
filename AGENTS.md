@@ -151,6 +151,9 @@ There is no automated test suite. Verify changes by running the code:
   `check_ltv()` also returns the intermediate CAs of the validated path;
   they go into the CMS so the signature carries its chain (cards usually
   hold only the signer certificate). Without LTV nothing is fetched.
+  The B-LTA document timestamp is opt-in (`archive_timestamp`): Acrobat shows
+  it as a second signature entry. Without it the DSS still holds the TSA's
+  certificates and revocation data, since pyHanko collects them before signing.
 - **Certificates in the CMS:** pyHanko adds the signing certificate to a
   set of ASN.1 objects that already contains it, so it ended up twice.
   `signing._Signer` (also the base of `_PssSigner`) leaves it out of

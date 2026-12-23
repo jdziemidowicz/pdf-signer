@@ -125,6 +125,7 @@ class SignRequest:
     show_date: bool = True
     tsa_url: str = ""
     ltv: bool = True  # embed long-term validation data (needs network)
+    archive_timestamp: bool = False  # B-LTA document timestamp (needs ltv and tsa_url)
     pss: bool = False  # RSA-PSS instead of RSA PKCS#1 v1.5
     lock: bool = False  # forbid further changes and signatures after this one
     # The document as shown to the user. These bytes are signed, and signing is
@@ -408,7 +409,7 @@ def sign(req: SignRequest) -> list[str]:
                 embed_validation_info=True,
                 validation_context=ltv_context(),
                 signer_key_usage=verify.signing_key_usage(entry.cert),
-                use_pades_lta=timestamper is not None,
+                use_pades_lta=req.archive_timestamp and timestamper is not None,
                 timestamp_field_name=f"{field_name}ArchiveTimestamp",
             )
         box = (min(pl.x1, pl.x2), min(pl.y1, pl.y2), max(pl.x1, pl.x2), max(pl.y1, pl.y2))

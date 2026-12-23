@@ -425,7 +425,8 @@ class MainWindow(Adw.ApplicationWindow):
             input_path=self.path, output_path=self.path, entry=entry, pin=pin,
             placement=self.view.placement(), appearance=c.appearance,
             image_path=c.image_path, show_date=c.show_date,
-            tsa_url=c.tsa_url, ltv=c.ltv, pss=pss, lock=lock, data=self.data)
+            tsa_url=c.tsa_url, ltv=c.ltv, archive_timestamp=c.archive_timestamp,
+            pss=pss, lock=lock, data=self.data)
         self.busy = True
         self.stack.set_visible_child_name("busy")
         self._update_ui()

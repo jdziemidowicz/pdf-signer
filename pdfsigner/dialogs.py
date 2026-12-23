@@ -405,8 +405,7 @@ class PreferencesDialog(Adw.PreferencesDialog):
             title="Timestamp and long-term validation",
             description="Optional RFC 3161 timestamp server. A trusted timestamp proves "
                         "when the document was signed (e.g. http://timestamp.digicert.com, "
-                        "which Adobe Acrobat recognises). With "
-                        "LTV on, it also adds an archival timestamp (PAdES B-LTA).")
+                        "which Adobe Acrobat recognises).")
         page.add(ts)
         self.tsa_row = Adw.EntryRow(title="Timestamp server URL", text=config.tsa_url,
                                     show_apply_button=True)
@@ -420,6 +419,15 @@ class PreferencesDialog(Adw.PreferencesDialog):
             active=config.ltv)
         self.ltv_row.connect("notify::active", self._on_ltv)
         ts.add(self.ltv_row)
+        self.archive_row = Adw.SwitchRow(
+            title="Archival timestamp",
+            subtitle="Also timestamp the whole document with its validation data (PAdES "
+                     "B-LTA), for documents kept for many years. Acrobat lists it as a "
+                     "separate entry. Needs a timestamp server and long-term validation.",
+            active=config.archive_timestamp)
+        self.archive_row.connect("notify::active", self._on_archive)
+        ts.add(self.archive_row)
+        self._update_archive_row()
 
         ver = Adw.PreferencesGroup(title="Verification",
                                    description="How existing signatures are checked")
@@ -470,7 +478,15 @@ class PreferencesDialog(Adw.PreferencesDialog):
 
     def _on_ltv(self, row, _):
         self.config.ltv = row.get_active()
+        self._update_archive_row()
         self._changed()
+
+    def _on_archive(self, row, _):
+        self.config.archive_timestamp = row.get_active()
+        self._changed()
+
+    def _update_archive_row(self):
+        self.archive_row.set_sensitive(self.config.ltv and bool(self.config.tsa_url))
 
     def _on_online(self, row, _):
         self.config.online_checks = row.get_active()
@@ -478,6 +494,7 @@ class PreferencesDialog(Adw.PreferencesDialog):
 
     def _on_tsa(self, row):
         self.config.tsa_url = row.get_text().strip()
+        self._update_archive_row()
         self._changed()
 
     def _on_choose_image(self, *_):
