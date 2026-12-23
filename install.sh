@@ -26,9 +26,11 @@ rm -rf "$PREFIX/pdfsigner"
 cp -r "$SRC/pdfsigner" "$PREFIX/pdfsigner"
 find "$PREFIX/pdfsigner" -name __pycache__ -prune -exec rm -rf {} +
 
+# -I (isolated mode): without it, "python -c" imports modules from the current
+# directory first, so a gi.py planted next to a PDF would run.
 cat > "$BIN" <<EOS
 #!/bin/sh
-exec "$PREFIX/venv/bin/python" -s -c 'import sys; sys.path.insert(0, "$PREFIX"); from pdfsigner.app import main; sys.exit(main())' "\$@"
+exec "$PREFIX/venv/bin/python" -I -c 'import sys; sys.path.insert(0, "$PREFIX"); from pdfsigner.app import main; sys.exit(main())' "\$@"
 EOS
 chmod +x "$BIN"
 sed "s|@BIN@|$BIN|" "$SRC/pdf-signer.desktop" > "$APPS/pl.awk.pdfsigner.PdfSigner.desktop"
