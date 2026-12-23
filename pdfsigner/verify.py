@@ -655,11 +655,43 @@ def _trust_text(status, source: str, online: bool) -> tuple[str, str]:
         return ERROR, "The signer's certificate has been revoked."
     if "EXPIRED" in name or "OUT_OF_BOUNDS" in name:
         return WARNING, "The signer's certificate was not valid at the validation time."
+    if status.validation_path is not None:
+        return WARNING, (f"The issuer is known ({source}), but the signer's certificate "
+                         "couldn't be validated.")
     if online:
         return WARNING, ("The issuer is neither on the EU Trusted List nor in this "
                          "computer's trusted root store.")
     return WARNING, ("The issuer is not in this computer's trusted root store. Enable "
                      "online verification in Preferences to check the EU Trusted List.")
+
+
+def _revocation_problem(status, vc) -> str | None:
+    """Why the revocation status of the signer's chain isn't certain, or None
+    if it was checked.
+
+    Validation runs in soft-fail mode, so a trusted status doesn't mean that
+    revocation was checked, and the responses in `vc` may be about another
+    certificate in the chain or may have been rejected. Validate the path
+    again with only the data already fetched, and insist on an answer for
+    every certificate that names an OCSP or CRL service."""
+    from pyhanko_certvalidator.util import get_declared_revinfo
+    from pyhanko_certvalidator.validate import async_validate_path
+
+    if not any(get_declared_revinfo(status.signing_cert)):
+        return "the certificate doesn't name an OCSP or CRL service"
+    if not vc.ocsps and not vc.crls:
+        return ("; ".join(str(e) for e in vc.soft_fail_exceptions[:2])
+                or "no revocation information available")
+    strict = ValidationContext(
+        trust_manager=vc.path_builder.trust_manager, other_certs=list(vc.certificate_registry),
+        ocsps=vc.ocsps, crls=vc.crls, allow_fetching=False, revocation_mode="hard-fail")
+    try:
+        asyncio.run(async_validate_path(strict, status.validation_path))
+    except Exception as e:
+        log.info("revocation not confirmed: %r", e)
+        return ("; ".join(str(x) for x in vc.soft_fail_exceptions[:2])
+                or str(e) or type(e).__name__)
+    return None
 
 
 def _revocation_text(status, vc, online: bool) -> tuple[str, str]:
@@ -672,17 +704,11 @@ def _revocation_text(status, vc, online: bool) -> tuple[str, str]:
         return WARNING, "Not checked (online verification is off)."
     if not status.trusted:
         return WARNING, "Not checked: the certificate chain isn't trusted."
-    sources = []
-    if vc.ocsps:
-        sources.append("OCSP")
-    if vc.crls:
-        sources.append("CRL")
-    if sources:
-        return OK, "Not revoked (checked online via " + " and ".join(sources) + ")."
-    if vc.soft_fail_exceptions:
-        return WARNING, ("Could not be checked: "
-                         + "; ".join(str(e) for e in vc.soft_fail_exceptions[:2]))
-    return WARNING, "Could not be checked: no revocation information available."
+    problem = _revocation_problem(status, vc)
+    if problem:
+        return WARNING, f"Could not be checked: {problem.rstrip('.')}."
+    sources = [name for name, found in (("OCSP", vc.ocsps), ("CRL", vc.crls)) if found]
+    return OK, "Not revoked (checked online via " + " and ".join(sources) + ")."
 
 
 def _qualification_text(q) -> tuple[str, str]:
@@ -805,14 +831,22 @@ def _algorithm_text(signer_info) -> str:
 
 
 def _validate_signature(sig, info: SignatureInfo, registry, online: bool):
-    status = vc = label = None
-    uses_tl = False
+    best = None
     for label, svc, tsvc, uses_tl in _contexts(registry, online):
         status = validate_pdf_signature(sig, signer_validation_context=svc,
                                         ts_validation_context=tsvc, key_usage_settings=_KU)
-        vc = svc
-        if status.trusted or not status.intact or not status.valid:
+        # A revocation is final: another trust source that doesn't know the
+        # issuer must not turn it into "identity not verified".
+        final = (status.trusted or status.revocation_details is not None
+                 or not status.intact or not status.valid)
+        # Otherwise a source that knows the issuer (it built a path) says more
+        # about the problem than one that doesn't.
+        if final or best is None or (best[0].validation_path is None
+                                     and status.validation_path is not None):
+            best = status, svc, label, uses_tl
+        if final:
             break
+    status, vc, label, uses_tl = best
 
     tsv = status.timestamp_validity
     if tsv is not None:
@@ -853,11 +887,19 @@ def _validate_signature(sig, info: SignatureInfo, registry, online: bool):
         except Exception as e:
             log.info("qualification assessment failed: %r", e)
             info.qualification = f"Could not be assessed: {e}"
+    elif status.revocation_details is not None:
+        info.qualification = "Not assessed: the signer's certificate has been revoked."
+    elif uses_tl and status.validation_path is not None:
+        info.qualification = "Not assessed: the signer's certificate couldn't be validated."
     elif online and registry is not None:
         info.qualification = "Not qualified: the issuer is not on the EU Trusted List."
     # Only claim "not QES" when the trusted list was actually consulted
     if q_verdict is not None:
         info.qes = info.qualification.startswith("Qualified electronic signature")
+    elif status.revocation_details is not None:
+        info.qes = False
+    elif uses_tl and status.validation_path is not None:
+        info.qes = None
     elif online and registry is not None:
         info.qes = False
 

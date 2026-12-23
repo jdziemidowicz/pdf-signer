@@ -476,7 +476,7 @@ def _names(sigs) -> str:
 
 def signature_summary(result) -> tuple[str, str]:
     """(banner text, style class) for a verify.InspectResult: problems first."""
-    from .verify import ERROR
+    from .verify import ERROR, OK
 
     all_sigs = result.signatures
     sigs = [s for s in all_sigs if s.kind == "signature"]
@@ -501,6 +501,12 @@ def signature_summary(result) -> tuple[str, str]:
     valid = "Signature valid" if n == 1 else f"{every} signatures valid"
     if not result.online:
         return f"{valid}. QES not checked (online verification is off).", "sig-warning"
+    # Valid, but something is uncertain (e.g. revocation couldn't be checked):
+    # never show that as a plain "valid QES".
+    unsure = [s for s in all_sigs if s.verdict != OK]
+    if unsure:
+        return " ".join(f"{h}: {_names([s for s in unsure if s.headline == h])}."
+                        for h in dict.fromkeys(s.headline for s in unsure)), "sig-warning"
     if all(s.qes for s in sigs):
         return ("Valid qualified signature (QES)." if n == 1
                 else f"{every} signatures are valid QES."), "sig-ok"

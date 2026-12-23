@@ -164,8 +164,14 @@ There is no automated test suite. Verify changes by running the code:
   thread (online if enabled) and `app.signature_summary()` turns the result
   into the banner text and a `sig-error`/`sig-warning`/`sig-ok` style.
   `SignatureInfo.qes` is None when qualification wasn't assessed (offline, or
-  the trusted list failed to load); only claim "not QES" when it was. A
+  the trusted list failed to load); only claim "not QES" when it was. Green
+  needs verdict OK for every signature, not just `qes`. A
   `_check_id` drops results for a document that is no longer open.
+- **Revocation verdicts:** validation is soft-fail, so "trusted" doesn't mean
+  revocation was checked, and responses in the context may be for another
+  certificate. `verify._revocation_problem()` revalidates the path hard-fail
+  with the fetched data before "Not revoked" is claimed. A revocation found
+  with one trust source is final; don't let the next source overwrite it.
 - **Qualification:** pyHanko only assesses qualification in its AdES
   validation flow, so `verify.py` calls `QualificationAssessor` on the
   validation path itself.
