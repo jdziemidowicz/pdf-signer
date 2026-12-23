@@ -105,8 +105,11 @@ There is no automated test suite. Verify changes by running the code:
   PIN sent to the wrong card counts as a failed attempt there. Serials don't
   identify a card either: EuroCert CardOS cards all report serial `31`, and
   OpenSC shows one card as several slots (one per PIN) with the same serial.
-  `token._token_for()` matches label and serial, then prefers the token that
-  holds the chosen certificate, and uses the slot id only as a last resort.
+  `token._token_for()` matches label and serial, then requires that the token
+  shows the chosen certificate, even if it is the only match (cards may be
+  swapped after the scan), and uses the slot id only as a last resort.
+  OpenSC's file cache is keyed by serial too, so `opensc_fix.drop_card_data()`
+  must run before every `get_slots()` that leads to reading certificates.
 - **One token user at a time:** two threads using the same PKCS#11 module
   at once corrupt memory (segfaults, "malloc(): unaligned tcache chunk" with
   SoftHSM). `token.scan_all()` takes `token.token_lock`, and the signing

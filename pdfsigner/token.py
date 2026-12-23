@@ -335,6 +335,7 @@ def _token_ident(token) -> tuple[str, str]:
 
 def _scan_lib(lib, path: str) -> tuple[list[CertEntry], list[str]]:
     entries, needs_repair = [], []
+    opensc_fix.drop_card_data()
     for slot in lib.get_slots(token_present=True):
         try:
             token = slot.get_token()
@@ -422,10 +423,13 @@ def _token_for(lib, entry: CertEntry):
     the wrong card counts as a failed attempt there. Label and serial both
     count because OpenSC shows one card as several slots (one per PIN) with
     the same serial. They aren't always enough: some cards of one kind share
-    both (EuroCert CardOS cards have serial "31"). Then the token holding the
-    certificate wins, and the slot id only decides if that can't be seen
-    without a login."""
+    both (EuroCert CardOS cards have serial "31"), and one may have been
+    swapped for another since the scan. So a token must also show the chosen
+    certificate, even if it is the only match. The slot id only decides
+    between slots that all do, or for a token whose certificates can't be
+    read without a login."""
     matches = []
+    opensc_fix.drop_card_data()
     for slot in lib.get_slots(token_present=True):
         try:
             tok = slot.get_token()
@@ -434,10 +438,15 @@ def _token_for(lib, entry: CertEntry):
             continue
         if _token_ident(tok) == (entry.token_label, entry.token_serial):
             matches.append((slot.slot_id, tok))
-    if len(matches) > 1 and entry.cert is not None:
-        holding = [m for m in matches if _holds_cert(m[1], entry.cert)]
-        if holding:
-            matches = holding
+    if matches and entry.cert is not None:
+        # The scan read this certificate without a login, so the right token
+        # still shows it.
+        matches = [m for m in matches if _holds_cert(m[1], entry.cert)]
+        if not matches:
+            raise RuntimeError(f"The token “{entry.token_label}” that is plugged in doesn't "
+                               "hold the selected certificate. The PIN was not sent to it. "
+                               "Plug in the right token, or press refresh in the signing "
+                               "dialog and choose a certificate again.")
     if len(matches) > 1:
         same_slot = [m for m in matches if m[0] == entry.slot_id]
         if same_slot:

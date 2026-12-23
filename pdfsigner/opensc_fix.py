@@ -28,6 +28,7 @@ OPENSC_CONF = CACHE_ROOT / "opensc.conf"
 SYSTEM_CONF = "/etc/opensc/opensc.conf"
 
 _enabled = False
+_repair_files: set[str] = set()  # names of cache files written by repair_token()
 
 
 def _system_conf_is_default() -> bool:
@@ -69,6 +70,22 @@ def setup_environment() -> None:
         return
     os.environ["OPENSC_CONF"] = str(OPENSC_CONF)
     _enabled = True
+
+
+def drop_card_data() -> None:
+    """Delete what OpenSC cached from cards, keeping our repaired PIN
+    directories. OpenSC names cache files by card serial, and cards of one kind
+    can share it (EuroCert CardOS: "31"), so after a swap it could show the
+    previous card's certificates for the new card. Call before looking for
+    tokens."""
+    if not _enabled:
+        return
+    try:
+        for f in OPENSC_CACHE.iterdir():
+            if f.is_file() and f.name not in _repair_files:
+                f.unlink(missing_ok=True)
+    except OSError as e:
+        log.info("cannot clear the OpenSC cache: %r", e)
 
 
 def is_opensc(module_path: str) -> bool:
@@ -242,6 +259,7 @@ def repair_token(token_serial: str) -> bool:
         if name is None:
             continue
         (OPENSC_CACHE / name).write_bytes(payload)
+        _repair_files.add(name)
         log.info("wrote OpenSC cache file %s (%d bytes)", name, len(payload))
         wrote = True
     return wrote
