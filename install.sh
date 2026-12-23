@@ -21,7 +21,7 @@ echo "Installing to $PREFIX"
 mkdir -p "$PREFIX" "$(dirname "$BIN")" "$APPS" "$ICONS"
 [ -d "$PREFIX/venv" ] || python3 -m venv --system-site-packages "$PREFIX/venv"
 "$PREFIX/venv/bin/pip" install --quiet --upgrade pip
-"$PREFIX/venv/bin/pip" install --quiet -r "$SRC/requirements.txt"
+"$PREFIX/venv/bin/pip" install --quiet --upgrade -r "$SRC/requirements.txt"
 rm -rf "$PREFIX/pdfsigner"
 cp -r "$SRC/pdfsigner" "$PREFIX/pdfsigner"
 find "$PREFIX/pdfsigner" -name __pycache__ -prune -exec rm -rf {} +
