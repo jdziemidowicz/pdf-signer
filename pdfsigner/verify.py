@@ -798,25 +798,26 @@ def _revocation_text(status, vc, online: bool, at: datetime | None) -> tuple[str
     return OK, "Not revoked (checked online via " + " and ".join(sources) + ")."
 
 
-def _qualification_text(q) -> tuple[str, str]:
+def _qualification_text(q) -> tuple[bool, str]:
+    """(whether it is a qualified electronic signature, text)"""
     from pyhanko.sign.validation.qualified.tsp import QcCertType
 
     st = q.status
     if not st.qualified:
-        return WARNING, "Not a qualified certificate according to the EU Trusted List."
+        return False, "Not a qualified certificate according to the EU Trusted List."
     qscd = st.qc_key_security.is_qscd
     svc = q.service_definition.base_info.service_name if q.service_definition else ""
     suffix = f" Listed service: {svc}." if svc else ""
     if st.qc_type == QcCertType.QC_ESIGN:
         if qscd:
-            return OK, ("Qualified electronic signature (QES): qualified certificate, "
-                        "key on a qualified signature creation device." + suffix)
-        return OK, ("Advanced electronic signature with a qualified certificate "
-                    "(key not on a qualified device)." + suffix)
+            return True, ("Qualified electronic signature (QES): qualified certificate, "
+                          "key on a qualified signature creation device." + suffix)
+        return False, ("Advanced electronic signature with a qualified certificate "
+                       "(key not on a qualified device)." + suffix)
     if st.qc_type == QcCertType.QC_ESEAL:
         kind = "Qualified electronic seal" if qscd else "Advanced electronic seal with a qualified certificate"
-        return OK, kind + "." + suffix
-    return WARNING, f"Qualified certificate of type {st.qc_type.name}." + suffix
+        return False, kind + "." + suffix
+    return False, f"Qualified certificate of type {st.qc_type.name}." + suffix
 
 
 # ----- validation ------------------------------------------------------------------
@@ -1156,7 +1157,8 @@ def _validate_signature(sig, info: SignatureInfo, registry, online: bool,
     else:
         info.timestamp = "No trusted timestamp; the time comes from the signer's computer."
 
-    q_verdict = None
+    # info.qes stays None (unknown) if the trusted list gave no answer: only
+    # claim "not QES" when it did, or when the certificate is revoked
     if uses_tl and status.trusted and status.validation_path is not None:
         try:
             from pyhanko.sign.validation.qualified.assess import QualificationAssessor
@@ -1164,30 +1166,23 @@ def _validate_signature(sig, info: SignatureInfo, registry, online: bool,
             # signer claims could be backdated to before a CA lost its status.
             q = QualificationAssessor(registry).check_entity_cert_qualified(
                 status.validation_path, moment=trusted_time or at)
-            q_verdict, info.qualification = _qualification_text(q)
+            info.qes, info.qualification = _qualification_text(q)
         except Exception as e:
             log.info("qualification assessment failed: %r", e)
             info.qualification = f"Could not be assessed: {e}"
     elif status.revocation_details is not None:
+        info.qes = False
         info.qualification = "Not assessed: the signer's certificate has been revoked."
     elif uses_tl and status.validation_path is not None:
         info.qualification = "Not assessed: the signer's certificate couldn't be validated."
     elif online and registry is not None:
+        info.qes = False
         info.qualification = "Not qualified: the issuer is not on the EU Trusted List."
-    # Only claim "not QES" when the trusted list was actually consulted
-    if q_verdict is not None:
-        info.qes = info.qualification.startswith("Qualified electronic signature")
-    elif status.revocation_details is not None:
-        info.qes = False
-    elif uses_tl and status.validation_path is not None:
-        info.qes = None
-    elif online and registry is not None:
-        info.qes = False
 
-    _fill_verdict(info, status, vc, label, online, q_verdict, ts_problem, at)
+    _fill_verdict(info, status, vc, label, online, ts_problem, at)
 
 
-def _fill_verdict(info, status, vc, source, online, q_verdict, ts_problem="", at=None):
+def _fill_verdict(info, status, vc, source, online, ts_problem="", at=None):
     if not status.intact:
         info.verdict, info.headline = ERROR, "Signature is INVALID"
         info.integrity = "The signed content was altered: the document's hash doesn't match."
@@ -1213,9 +1208,8 @@ def _fill_verdict(info, status, vc, source, online, q_verdict, ts_problem="", at
     ts_v = WARNING if ts_problem else OK
     worst = max((ch_v, tr_v, rv_v, ts_v), key=_RANK.index)
     info.verdict = worst
-    qes = q_verdict == OK and info.qualification.startswith("Qualified electronic signature")
     if worst == OK:
-        info.headline = ("Qualified electronic signature is valid" if qes
+        info.headline = ("Qualified electronic signature is valid" if info.qes
                          else "Signature is valid")
     elif tr_v != OK:
         info.headline = "Signature is valid, signer identity not verified"
