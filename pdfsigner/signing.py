@@ -32,6 +32,8 @@ from .config import APPEARANCE_IMAGE, APPEARANCE_IMAGE_TEXT, APPEARANCE_TEXT, ch
 log = logging.getLogger(__name__)
 
 DATA_DIR = Path(__file__).parent / "data"
+# Opacity of the stamp image when text is drawn over it (also in the preview)
+IMAGE_BEHIND_TEXT_OPACITY = 0.3
 _SYSTEM_FONTS = [
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
@@ -240,25 +242,25 @@ def build_stamp_style(req: SignRequest, box_w: float, box_h: float, n_lines: int
     image_path = req.image_path
     mode = effective_appearance(req.appearance, image_path)
 
-    def image():
+    background = {}
+    if mode != APPEARANCE_TEXT:
         img = Image.open(image_path)
         if img.mode not in ("RGB", "RGBA", "L", "LA"):
             img = img.convert("RGBA")
-        return PdfImage(img), img.width / max(img.height, 1)
-
-    if mode == APPEARANCE_IMAGE:
-        bg, _ = image()
-        return StaticStampStyle(
-            background=bg,
-            background_opacity=1.0,
-            border_width=0,
+        background = dict(
+            background=PdfImage(img),
+            # behind text, the image is faded so the text stays readable
+            background_opacity=1.0 if mode == APPEARANCE_IMAGE else IMAGE_BEHIND_TEXT_OPACITY,
             background_layout=layout.SimpleBoxLayoutRule(
                 x_align=layout.AxisAlignment.ALIGN_MID,
                 y_align=layout.AxisAlignment.ALIGN_MID,
                 margins=layout.Margins.uniform(margin),
-                inner_content_scaling=layout.InnerScaling.SHRINK_TO_FIT,
+                inner_content_scaling=layout.InnerScaling.STRETCH_TO_FIT,
             ),
         )
+
+    if mode == APPEARANCE_IMAGE:
+        return StaticStampStyle(border_width=0, **background)
 
     # Font size from the box height; the layout additionally shrinks to fit width
     inner_h = box_h - 2 * margin
@@ -277,38 +279,15 @@ def build_stamp_style(req: SignRequest, box_w: float, box_h: float, n_lines: int
         ),
     )
 
-    if mode == APPEARANCE_TEXT:
-        return TextStampStyle(
-            text_box_style=text_style,
-            border_width=0,
-            inner_content_layout=layout.SimpleBoxLayoutRule(
-                x_align=layout.AxisAlignment.ALIGN_MIN,
-                y_align=layout.AxisAlignment.ALIGN_MID,
-                margins=layout.Margins.uniform(margin),
-            ),
-        )
-
-    # image + text: image on the left, text on the right (like Acrobat)
-    bg, aspect = image()
-    img_w = min(inner_h * aspect, box_w * 0.45)
-    split = int(margin + img_w + 4)
     return TextStampStyle(
         text_box_style=text_style,
         border_width=0,
-        background=bg,
-        background_opacity=1.0,
-        background_layout=layout.SimpleBoxLayoutRule(
-            x_align=layout.AxisAlignment.ALIGN_MID,
-            y_align=layout.AxisAlignment.ALIGN_MID,
-            margins=layout.Margins(left=margin, right=max(margin, int(box_w - split + 2)),
-                                   top=margin, bottom=margin),
-            inner_content_scaling=layout.InnerScaling.SHRINK_TO_FIT,
-        ),
         inner_content_layout=layout.SimpleBoxLayoutRule(
             x_align=layout.AxisAlignment.ALIGN_MIN,
             y_align=layout.AxisAlignment.ALIGN_MID,
-            margins=layout.Margins(left=split, right=margin, top=margin, bottom=margin),
+            margins=layout.Margins.uniform(margin),
         ),
+        **background,
     )
 
 

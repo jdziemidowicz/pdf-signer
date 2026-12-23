@@ -15,7 +15,7 @@ import bisect
 import pymupdf
 from gi.repository import Gdk, GLib, GObject, Graphene, Gsk, Gtk, Pango
 
-from .signing import Placement
+from .signing import IMAGE_BEHIND_TEXT_OPACITY, Placement
 
 HANDLE = 12  # px, resize handle size
 PAD = 16  # px around the pages
@@ -436,16 +436,16 @@ class PageView(Gtk.Widget):
         snapshot.append_color(_rgba("rgba(53,132,228,0.12)"), r)
 
         pad = 2 * z
-        text_x = x + pad
         if self.show_image and self.stamp_texture:
             tw, th = self.stamp_texture.get_width(), self.stamp_texture.get_height()
-            avail_w = (w * 0.45) if self.show_text else (w - 2 * pad)
+            avail_w = w - 2 * pad
             avail_h = h - 2 * pad
             s = min(avail_w / tw, avail_h / th)
             iw, ih = tw * s, th * s
-            ix = x + pad if self.show_text else x + (w - iw) / 2
-            snapshot.append_texture(self.stamp_texture, _rect(ix, y + (h - ih) / 2, iw, ih))
-            text_x = ix + iw + 4 * z
+            snapshot.push_opacity(IMAGE_BEHIND_TEXT_OPACITY if self.show_text else 1.0)
+            snapshot.append_texture(self.stamp_texture,
+                                    _rect(x + (w - iw) / 2, y + (h - ih) / 2, iw, ih))
+            snapshot.pop()
 
         if self.show_text:
             # Same sizing as signing.build_stamp_style: whole points, leading
@@ -465,7 +465,7 @@ class PageView(Gtk.Widget):
                 return out
 
             lines = layouts(size_pt * z)
-            avail_w = max(1.0, x + w - text_x - pad)
+            avail_w = max(1.0, w - 2 * pad)
             widest = max(lay.get_pixel_size()[0] for lay in lines)
             k = min(1.0, avail_w / widest) if widest else 1.0
             if k < 1.0:
@@ -476,7 +476,7 @@ class PageView(Gtk.Widget):
             snapshot.push_clip(r)
             for i, lay in enumerate(lines):
                 snapshot.save()
-                snapshot.translate(_point(text_x, top + i * lead))
+                snapshot.translate(_point(x + pad, top + i * lead))
                 snapshot.append_layout(lay, _rgba("#1c1c1c"))
                 snapshot.restore()
             snapshot.pop()
