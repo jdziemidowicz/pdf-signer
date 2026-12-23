@@ -154,6 +154,16 @@ There is no automated test suite. Verify changes by running the code:
   The B-LTA document timestamp is opt-in (`archive_timestamp`): Acrobat shows
   it as a second signature entry. Without it the DSS still holds the TSA's
   certificates and revocation data, since pyHanko collects them before signing.
+- **LTV status per signature:** a document's DSS may cover only some of its
+  signatures, so `verify._missing_ltv()` looks for usable revocation data for
+  each signer and timestamp certificate. It sets `ltv_missing`, which makes
+  the Signatures dialog offer to add the data. Document timestamps never set
+  it: the newest one normally has no data of its own.
+- **VRI keys:** pyHanko's `add_validation_info()` hashes the signature's hex
+  text instead of its bytes, so the VRI entry matches no signature.
+  `verify._patch_vri_keys()` fixes the key. Re-check whether it is still
+  needed when upgrading pyHanko. Never replace an existing entry: later
+  signatures then show as "modified". `add_ltv()` adds only the data then.
 - **Certificates in the CMS:** pyHanko adds the signing certificate to a
   set of ASN.1 objects that already contains it, so it ended up twice.
   `signing._Signer` (also the base of `_PssSigner`) leaves it out of

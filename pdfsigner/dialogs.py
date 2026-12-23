@@ -666,7 +666,7 @@ class SignaturesDialog(Adw.Dialog):
                     "trust is based on this computer's root certificates. Turn on online "
                     "verification in Preferences to use the EU Trusted List.")
         if (self.online and self.on_ltv_added is not None
-                and any(x.ltv.startswith("Not") for x in sigs if x.verdict != "error")):
+                and any(x.ltv_missing for x in sigs if x.verdict != "error")):
             self.page.add(self._ltv_group())
         note = Adw.PreferencesGroup(description=GLib.markup_escape_text(text))
         self.page.add(note)
@@ -676,8 +676,8 @@ class SignaturesDialog(Adw.Dialog):
     def _ltv_group(self) -> Adw.PreferencesGroup:
         g = Adw.PreferencesGroup(
             title="Long-term validation",
-            description="Without embedded validation data, Acrobat Reader reports these "
-                        "signatures as “not LTV enabled”. Adding it downloads the "
+            description="Validation data is missing for at least one signature, so Acrobat "
+                        "Reader may report it as “not LTV enabled”. Adding it downloads the "
                         "certificates and OCSP/CRL responses and saves them into this file "
                         "as an update; the signatures stay valid.")
         self.ltv_button = Gtk.Button(label="Add Long-Term Validation Data",

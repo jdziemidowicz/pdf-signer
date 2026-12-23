@@ -176,6 +176,33 @@ def _patch_skipped_object_numbers():
 _patch_skipped_object_numbers()
 
 
+def _patch_vri_keys():
+    """Make add_validation_info() write VRI entries under the right key.
+
+    The key is the SHA-1 of the signature's binary contents. pyHanko uses that
+    when signing, but when adding data to an existing signature it hashes the
+    contents' hexadecimal text, so the entry matches no signature. CMS data is
+    never all hex digits (its second byte is a length above 0x7f), so the text
+    can be told apart and decoded first.
+    """
+    from pyhanko.sign.validation.dss import DocumentSecurityStore
+
+    original = DocumentSecurityStore.sig_content_identifier
+    if getattr(original, "_pdfsigner_patched", False):
+        return
+
+    def sig_content_identifier(contents):
+        if re.fullmatch(rb"(?:[0-9A-Fa-f]{2})+", contents):
+            contents = bytes.fromhex(contents.decode("ascii"))
+        return original(contents)
+
+    sig_content_identifier._pdfsigner_patched = True
+    DocumentSecurityStore.sig_content_identifier = staticmethod(sig_content_identifier)
+
+
+_patch_vri_keys()
+
+
 # ----- Network guard -------------------------------------------------------------
 
 class BlockedAddress(OSError):
@@ -284,6 +311,7 @@ class SignatureInfo:
     qualification: str = ""
     revocation: str = ""
     ltv: str = ""
+    ltv_missing: bool = False  # embedded validation data is missing or incomplete
     timestamp: str = ""
     format: str = ""  # PAdES (CAdES) or plain PKCS#7, from /SubFilter
     algorithm: str = ""  # key type, padding scheme and hash
@@ -604,16 +632,16 @@ def locking_signer(reader) -> str | None:
     return None
 
 
-def has_ltv_data(reader) -> bool:
-    """True if the document's security store (DSS) holds revocation data."""
+def _has_vri_entry(reader, sig) -> bool:
+    """Whether the document already has a VRI entry for `sig`. Replacing one
+    counts as modifying the document for the signatures made after it."""
+    from pyhanko.sign.validation.dss import DocumentSecurityStore
+    from pyhanko.sign.validation.errors import NoDSSFoundError
     try:
-        dss = reader.root.get("/DSS")
-        if dss is None:
-            return False
-        dss = dss.get_object()
-        return bool(dss.get("/OCSPs") or dss.get("/CRLs"))
-    except Exception:
+        entries = DocumentSecurityStore.read_dss(reader).vri_entries
+    except NoDSSFoundError:
         return False
+    return DocumentSecurityStore.sig_content_identifier(sig.pkcs7_content) in entries
 
 
 def add_ltv(path: str, output_path: str, data: bytes | None = None) -> list[str]:
@@ -649,7 +677,8 @@ def add_ltv(path: str, output_path: str, data: bytes | None = None) -> list[str]
         sig = reader.embedded_signatures[i]
         label = sig.field_name or f"signature {i + 1}"
         try:
-            out = add_validation_info(sig, make(), output=io.BytesIO())
+            out = add_validation_info(sig, make(), output=io.BytesIO(),
+                                      add_vri_entry=not _has_vri_entry(reader, sig))
             data = out.getvalue()
             added += 1
         except Exception as e:
@@ -837,6 +866,75 @@ def _load_archive(reader) -> _Archive:
     except Exception as e:
         log.info("cannot read the embedded validation data: %r", e)
         return _Archive()
+
+
+def _has_revocation_data(cert: x509.Certificate, when: datetime | None,
+                         archive: _Archive) -> bool:
+    """Whether `archive` holds an OCSP response or CRL about `cert` that says
+    something about the time `when`: not outdated by then, and from before the
+    certificate expired."""
+    def usable(item, next_update):
+        issued = item.issuance_date
+        return (issued is not None and issued <= cert.not_valid_after
+                and (when is None or (next_update or issued) >= when))
+
+    for o in archive.ocsps:
+        single = o.extract_single_response()
+        if single is None:
+            continue
+        cert_id = single["cert_id"]
+        algo = cert_id["hash_algorithm"]["algorithm"].native
+        if (cert_id["serial_number"].native == cert.serial_number
+                and cert_id["issuer_name_hash"].native == getattr(cert.issuer, algo, None)
+                and usable(o, single["next_update"].native)):
+            return True
+    return any(c.crl_data.issuer == cert.issuer
+               and usable(c, c.crl_data["tbs_cert_list"]["next_update"].native)
+               for c in archive.crls)
+
+
+def _missing_ltv(sig, archive: _Archive) -> list[str]:
+    """What the document lacks revocation data for: the certificate of the
+    signer, of the timestamp authority, or both. The document's data may cover
+    only some of its signatures. The VRI dictionary isn't used to tell, since
+    it's optional. CA certificates aren't checked: whether they need revocation
+    data depends on which of them is the trust anchor."""
+    from pyhanko.sign.general import extract_certificate_info
+    from pyhanko.sign.validation.generic_cms import extract_tst_data_iter
+    from pyhanko_certvalidator.util import get_declared_revinfo
+
+    when = sig.self_reported_timestamp
+    certs = [("signer", sig.signer_cert)]
+    for token in extract_tst_data_iter(sig.signer_info, signed=False):
+        when = token["encap_content_info"]["content"].parsed["gen_time"].native
+        certs.append(("timestamp authority", extract_certificate_info(token).signer_cert))
+    if not archive.ocsps and not archive.crls:
+        return [who for who, _ in certs]
+    return [who for who, cert in certs
+            if any(get_declared_revinfo(cert))
+            and not _has_revocation_data(cert, when, archive)]
+
+
+def _fill_ltv(sig, info: SignatureInfo, archive: _Archive):
+    try:
+        missing = _missing_ltv(sig, archive)
+    except Exception as e:
+        log.info("cannot tell what validation data %s has: %r", info.field_name, e)
+        return
+    if not missing:
+        info.ltv = ("Included: certificates and revocation data are embedded. Together "
+                    "with a trusted timestamp, they let the signature be checked after "
+                    "the certificate expires.")
+    elif info.kind == "timestamp":
+        pass  # normal for the newest document timestamp: nothing comes after it
+    elif missing == ["timestamp authority"]:
+        info.ltv_missing = True
+        info.ltv = ("Incomplete: revocation data for the timestamp authority's certificate "
+                    "is missing.")
+    else:
+        info.ltv_missing = True
+        info.ltv = ("Not included: the signature can only be checked while the "
+                    "certificate is valid and its issuer's OCSP/CRL services answer.")
 
 
 @dataclass
@@ -1225,7 +1323,6 @@ def inspect(path: str, online: bool = False, data: bytes | None = None) -> Inspe
             tl_note = "No signer from an EU/EEA country; the EU Trusted List was not needed."
             no_eu_signer = True
 
-    ltv = has_ltv_data(reader)
     archive = _load_archive(reader)
     ts_statuses, later = _doc_timestamp_statuses(sigs, registry, online, archive)
     results = []
@@ -1237,12 +1334,7 @@ def inspect(path: str, online: bool = False, data: bytes | None = None) -> Inspe
         info.reason = str(so.get("/Reason", "") or "")
         info.location = str(so.get("/Location", "") or "")
         info.contact = str(so.get("/ContactInfo", "") or "")
-        info.ltv = ("Included: certificates and revocation data are embedded. Together "
-                    "with a trusted timestamp, they let the signature be checked after "
-                    "the certificate expires."
-                    if ltv else
-                    "Not included: the signature can only be checked while the "
-                    "certificate is valid and its issuer's OCSP/CRL services answer.")
+        _fill_ltv(sig, info, archive)
         if not is_ts:
             from pyhanko.sign.fields import MDPPerm
             level = _sig_docmdp(sig)
