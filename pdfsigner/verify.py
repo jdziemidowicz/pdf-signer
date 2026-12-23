@@ -821,8 +821,7 @@ def _ts_trust_source(registry, path) -> tuple[bool, str]:
                 return True, "EU Trusted List"
         except Exception as e:
             log.info("TSA trusted list lookup failed: %r", e)
-        return False, ("system root store; not on the EU Trusted List, so readers "
-                       "such as Adobe Acrobat may not recognise it")
+        return False, "system root store; not on the EU Trusted List"
     return False, "system root store"
 
 
