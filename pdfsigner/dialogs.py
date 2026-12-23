@@ -404,8 +404,8 @@ class PreferencesDialog(Adw.PreferencesDialog):
         ts = Adw.PreferencesGroup(
             title="Timestamp and long-term validation",
             description="Optional RFC 3161 timestamp server. A trusted timestamp proves "
-                        "when the document was signed (e.g. http://timestamp.digicert.com, "
-                        "which Adobe Acrobat recognises).")
+                        "when the document was signed (e.g. "
+                        "http://timestamp.sectigo.com/qualified, an EU qualified service).")
         page.add(ts)
         self.tsa_row = Adw.EntryRow(title="Timestamp server URL", text=config.tsa_url,
                                     show_apply_button=True)
