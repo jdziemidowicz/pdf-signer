@@ -352,7 +352,8 @@ def sign(req: SignRequest) -> list[str]:
         ca_chain = list(entry.chain)
         ltv_context = None
         if req.ltv:
-            make_context = verify.ltv_context_factory([entry.cert, *entry.chain])
+            make_context = verify.ltv_context_factory([entry.cert, *entry.chain],
+                                                      timestamper=timestamper)
             problem, intermediates = verify.check_ltv(make_context, entry.cert, entry.chain,
                                                       timestamper)
             known = {c.dump() for c in ca_chain}

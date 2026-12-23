@@ -191,6 +191,14 @@ There is no automated test suite. Verify changes by running the code:
 - **Qualification:** pyHanko only assesses qualification in its AdES
   validation flow, so `verify.py` calls `QualificationAssessor` on the
   validation path itself.
+- **Qualified timestamps:** trusted lists often name the CA that issues the
+  timestamp certificates (`TSA/QTST`), and pyHanko's `TSPTrustManager` never
+  offers those as issuers, so use `verify._tl_trust_manager()` wherever
+  timestamps are validated. It trusts such a CA only for certificates with the
+  timeStamping EKU. `verify._timestamp_qualified()` looks for a QTST service
+  valid at the timestamp's time, not for QcStatements. The TSA may be in
+  another country than the signer: load its trusted list too (for signing,
+  `ltv_context_factory(timestamper=...)` asks the server for its certificates).
 - **Noise:** `verify.py` silences pyHanko's validation and diff-analysis
   loggers (they log tracebacks for normal outcomes such as untrusted
   certificates). `__init__.py` filters the `cryptography` DSA deprecation

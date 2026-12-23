@@ -409,6 +409,45 @@ def _territories_for(sigs) -> set[str]:
     return terr
 
 
+def _tl_trust_manager(registry):
+    """Trust manager for the EU Trusted List that also accepts timestamp
+    authorities listed by their issuing CA. pyHanko's own only offers CA/QC
+    services as issuers, so a timestamp certificate issued by a CA listed as
+    TSA/QTST (e.g. Sectigo's) had no path. Such a CA is only trusted to issue
+    timestamping certificates."""
+    from pyhanko.sign.validation.qualified.tsp import TSPTrustManager
+
+    class _TLTrustManager(TSPTrustManager):
+        def find_potential_issuers(self, cert):
+            yield from super().find_potential_issuers(cert)
+            eku = cert.extended_key_usage_value
+            if eku is None or "time_stamping" not in eku.native:
+                return
+            cas = set(self.tsp_registry.known_certificate_authorities)
+            for authority in self.tsp_registry.known_timestamp_authorities:
+                if authority not in cas and authority.is_potential_issuer_of(cert):
+                    anchor = self.as_trust_anchor(authority)
+                    if anchor:
+                        yield anchor
+
+    return _TLTrustManager(registry)
+
+
+def _timestamp_qualified(registry, tsv) -> bool:
+    """Whether a trusted timestamp comes from a service that was listed as
+    qualified (TSA/QTST, granted) at the time of the timestamp. pyHanko's
+    QualificationAssessor doesn't fit: it looks for QcStatements, which
+    timestamp certificates needn't have."""
+    from pyhanko.sign.validation.qualified.tsp import QTSTServiceInformation
+    from pyhanko_certvalidator.authority import AuthorityWithCert
+
+    authorities = [AuthorityWithCert(tsv.signing_cert),
+                   *tsv.validation_path.iter_authorities()]
+    return any(isinstance(sd, QTSTServiceInformation)
+               for a in authorities
+               for sd in registry.applicable_service_definitions(a, tsv.timestamp))
+
+
 # ----- long-term validation (LTV) ------------------------------------------------
 
 class AnyTrustManager:
@@ -434,18 +473,33 @@ class AnyTrustManager:
             yield from m.find_potential_issuers(cert)
 
 
-def ltv_context_factory(certs):
+def _timestamper_certs(timestamper) -> list[x509.Certificate]:
+    """Certificates a timestamp server puts in its tokens (from a test
+    request, which pyHanko caches); empty if it can't be reached."""
+    try:
+        token = asyncio.run(timestamper.async_dummy_response("sha256"))
+        return [c.chosen for c in token["content"]["certificates"] if c.name == "certificate"]
+    except Exception as e:
+        log.info("timestamp server's certificates unavailable: %r", e)
+        return []
+
+
+def ltv_context_factory(certs, territories=(), timestamper=None):
     """Return a function that makes fresh ValidationContexts for collecting
     long-term validation data about `certs` (and their timestamps).
 
-    They trust the EU Trusted List (for the EU countries of the issuers) and
+    They trust the EU Trusted List (for the EU countries of the issuers, of
+    `timestamper`'s certificates, and `territories`) and
     the system roots, fetch missing certificates and revocation data, and fail
     when revocation data that should exist can't be obtained. A new context
     is needed per operation: each run closes its network sessions."""
     from pyhanko_certvalidator.registry import SimpleTrustManager, TrustManager
 
+    certs = list(certs)
+    if timestamper is not None:  # may be in another country than the signer
+        certs += _timestamper_certs(timestamper)
     terr = {c for c in (_country(x.issuer) for x in certs if x is not None)
-            if c in EU_TERRITORIES}
+            if c in EU_TERRITORIES} | set(territories)
     registry = None
     if terr:
         try:
@@ -462,8 +516,7 @@ def ltv_context_factory(certs):
     def make() -> ValidationContext:
         managers = []
         if registry is not None:
-            from pyhanko.sign.validation.qualified.tsp import TSPTrustManager
-            managers.append(TSPTrustManager(registry))
+            managers.append(_tl_trust_manager(registry))
         managers.append(SimpleTrustManager.build(trust_roots=roots))
         return ValidationContext(trust_manager=_Any(managers), other_certs=roots,
                                  allow_fetching=True, revocation_mode="hard-fail")
@@ -586,7 +639,7 @@ def add_ltv(path: str, output_path: str, data: bytes | None = None) -> list[str]
             certs.extend(sig.other_embedded_certs)
         except Exception:
             pass
-    make = ltv_context_factory(certs)
+    make = ltv_context_factory(certs, _territories_for(sigs))
 
     notes, added = [], 0
     for i in range(len(sigs)):
@@ -753,8 +806,7 @@ def _ts_context(registry, online: bool) -> ValidationContext:
 
     managers = []
     if registry is not None:
-        from pyhanko.sign.validation.qualified.tsp import TSPTrustManager
-        managers.append(TSPTrustManager(registry))
+        managers.append(_tl_trust_manager(registry))
     managers.append(SimpleTrustManager.build(trust_roots=system_roots()))
     return ValidationContext(trust_manager=_Any(managers), other_certs=system_roots(),
                              allow_fetching=online, revocation_mode="soft-fail")
@@ -876,10 +928,7 @@ def _validate_signature(sig, info: SignatureInfo, registry, online: bool):
             qualified = False
             if on_tl:
                 try:
-                    from pyhanko.sign.validation.qualified.assess import QualificationAssessor
-                    q = QualificationAssessor(registry).check_entity_cert_qualified(
-                        tsv.validation_path)
-                    qualified = q.status.qualified
+                    qualified = _timestamp_qualified(registry, tsv)
                 except Exception as e:
                     log.info("TSA qualification failed: %r", e)
             txt += (" (qualified timestamp)" if qualified
