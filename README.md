@@ -81,6 +81,11 @@ Bit4id, Gemalto, KIR Szafir, Encard, and modules registered with p11-kit.
 If your token isn't found, add the vendor's `.so` file under
 Preferences → Tokens.
 
+A YubiKey works through OpenSC with its PIV function turned on
+(`ykman config usb --enable PIV`, then plug it in again). Keys in slot 9a and
+slot 9c (Digital Signature) can both be used; you enter the PIN once per
+signature.
+
 Troubleshooting: `pkcs11-tool --module /path/to/module.so -L` (from the
 `opensc` package) should list your token. Make sure `pcscd` is running.
 Run with `PDF_SIGNER_LOG=info pdf-signer` to see driver errors.

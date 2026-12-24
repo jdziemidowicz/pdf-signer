@@ -499,6 +499,22 @@ def find_private_key_id(session, entry: CertEntry) -> bytes | None:
     raise RuntimeError("Could not find the private key matching the selected certificate")
 
 
+def needs_pin_per_signature(session, key_id: bytes | None) -> bool:
+    """True if the private key wants the PIN again for every signature
+    (CKA_ALWAYS_AUTHENTICATE, e.g. YubiKey PIV slot 9c). Only known after
+    login: private keys are hidden before it."""
+    attrs = {Attribute.CLASS: ObjectClass.PRIVATE_KEY}
+    if key_id is not None:
+        attrs[Attribute.ID] = key_id
+    for key in list(session.get_objects(attrs)):
+        try:
+            if key[Attribute.ALWAYS_AUTHENTICATE]:
+                return True
+        except pkcs11.PKCS11Error as e:  # many modules don't know the attribute
+            log.debug("cannot read CKA_ALWAYS_AUTHENTICATE: %r", e)
+    return False
+
+
 def use_raw_mechanism(session, entry: CertEntry) -> bool:
     """True if the token can't hash+sign in one step (e.g. CardOS via OpenSC
     lacks CKM_SHA256_RSA_PKCS), so the digest must be computed on the host."""

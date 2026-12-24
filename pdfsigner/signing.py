@@ -382,6 +382,10 @@ def sign(req: SignRequest) -> list[str]:
             signer_cls, raw = _PssSigner, tok.pss_raw_mechanism(session)
         else:
             signer_cls, raw = _Signer, tok.use_raw_mechanism(session, entry)
+        # Some keys (YubiKey PIV slot 9c) want the PIN again for each signature.
+        # Without a typed PIN (pin pad) there is nothing to pass on.
+        sign_kwargs = ({"pin": req.pin}
+                       if req.pin and tok.needs_pin_per_signature(session, key_id) else None)
         signer = signer_cls(
             session,
             signing_cert=entry.cert,
@@ -390,6 +394,7 @@ def sign(req: SignRequest) -> list[str]:
             other_certs_to_pull=(),
             use_raw_mechanism=raw,
             signature_mechanism=_PSS_SHA256 if req.pss else None,
+            base_sign_kwargs=sign_kwargs,
         )
         signer_name = entry.subject_name
 

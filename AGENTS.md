@@ -94,6 +94,14 @@ There is no automated test suite. Verify changes by running the code:
   refuses, so `signing._PssSigner` hashes on the host for that case
   (`token.pss_raw_mechanism()` decides). PSS uses SHA-256, MGF1-SHA-256 and a
   32-byte salt (`signing._PSS_SHA256`).
+- **PIN for every signature:** some keys (YubiKey PIV slot 9c) have
+  `CKA_ALWAYS_AUTHENTICATE` set and refuse to sign with `CKR_USER_NOT_LOGGED_IN`
+  unless the PIN is sent again between C_SignInit and C_Sign.
+  `token.needs_pin_per_signature()` detects this after login, and `sign()` then
+  passes the PIN through pyHanko's `base_sign_kwargs`. The login comes first, so
+  a wrong PIN still costs one attempt. Pin pad entry isn't covered:
+  python-pkcs11 can't repeat the login without a PIN. SoftHSM enforces the
+  attribute, so test with a key imported with it.
 - **OpenSC and CardOS 5.3:** OpenSC 0.27 treats status 6282 on record reads of
   the AODF (PIN directory) as an error, so the token reports no user PIN
   (`CKR_USER_PIN_NOT_INITIALIZED`). `opensc_fix` points `OPENSC_CONF` at a
