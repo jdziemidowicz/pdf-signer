@@ -408,7 +408,7 @@ def sign(req: SignRequest) -> list[str]:
         field_name = _unique_field_name(writer.prev)
         meta = signers.PdfSignatureMetadata(
             field_name=field_name,
-            md_algorithm="sha256",
+            md_algorithm=tok.signing_digest(entry.cert),
             subfilter=SigSeedSubFilter.PADES,
             name=signer_name or None,
             app_build_props=BuildProps(name=APP_NAME, revision=VERSION),

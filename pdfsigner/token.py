@@ -492,9 +492,22 @@ def needs_pin_per_signature(session, key_id: bytes | None) -> bool:
     return False
 
 
+def signing_digest(cert: x509.Certificate) -> str:
+    """The hash to sign with: as strong as the key for elliptic curves (SHA-384
+    for 384-bit ones, SHA-512 for larger ones), otherwise SHA-256."""
+    pub = cert.public_key
+    if pub.algorithm == "ec":
+        if pub.bit_size > 384:  # P-521, brainpoolP512r1
+            return "sha512"
+        if pub.bit_size == 384:
+            return "sha384"
+    return "sha256"
+
+
 def use_raw_mechanism(session, entry: CertEntry) -> bool:
-    """True if the token can't hash+sign in one step (e.g. CardOS via OpenSC
-    lacks CKM_SHA256_RSA_PKCS), so the digest must be computed on the host."""
+    """True if the token can't hash+sign in one step with signing_digest()
+    (e.g. CardOS via OpenSC lacks CKM_SHA256_RSA_PKCS), so the digest must be
+    computed on the host."""
     from pkcs11 import Mechanism
 
     try:
@@ -506,7 +519,10 @@ def use_raw_mechanism(session, entry: CertEntry) -> bool:
     if algo == "rsa":
         combined, raw = Mechanism.SHA256_RSA_PKCS, Mechanism.RSA_PKCS
     elif algo == "ec":
-        combined, raw = Mechanism.ECDSA_SHA256, Mechanism.ECDSA
+        combined = {"sha256": Mechanism.ECDSA_SHA256,
+                    "sha384": Mechanism.ECDSA_SHA384,
+                    "sha512": Mechanism.ECDSA_SHA512}[signing_digest(entry.cert)]
+        raw = Mechanism.ECDSA
     else:
         return False
     return combined not in mechs and raw in mechs
