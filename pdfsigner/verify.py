@@ -30,6 +30,7 @@ from pyhanko.sign.validation.status import SignatureCoverageLevel
 from pyhanko_certvalidator import ValidationContext
 from pyhanko_certvalidator.registry import SimpleTrustManager, TrustManager
 
+from . import keyinfo
 from .config import check_unchanged, write_atomic
 
 log = logging.getLogger(__name__)
@@ -303,7 +304,7 @@ class SignatureInfo:
     ltv_missing: bool = False  # embedded validation data is missing or incomplete
     timestamp: str = ""
     format: str = ""  # PAdES (CAdES) or plain PKCS#7, from /SubFilter
-    algorithm: str = ""  # key type, padding scheme and hash
+    algorithm: str = ""  # key type and size, padding scheme and hash
     cert: CertDetails | None = None
     chain: list[str] = field(default_factory=list)
     error: str = ""
@@ -340,11 +341,6 @@ def _country(n: x509.Name) -> str | None:
 
 
 def _cert_details(c: x509.Certificate) -> CertDetails:
-    pub = c.public_key
-    try:
-        key = f"{pub.algorithm.upper()} {pub.bit_size} bits"
-    except Exception:
-        key = pub.algorithm.upper()
     ku = c.key_usage_value
     return CertDetails(
         subject=c.subject.human_friendly,
@@ -352,7 +348,7 @@ def _cert_details(c: x509.Certificate) -> CertDetails:
         serial=format(c.serial_number, "X"),
         not_before=c.not_valid_before,
         not_after=c.not_valid_after,
-        key=key,
+        key=keyinfo.key_type(c) or "Unknown",
         key_usage=[u.replace("_", " ") for u in sorted(ku.native)] if ku else [],
         sha256=":".join(f"{b:02X}" for b in hashlib.sha256(c.dump()).digest()),
     )
@@ -1041,8 +1037,11 @@ def _hash_name(name: str) -> str:
     return re.sub(r"^SHA(?=\d)", "SHA-", name).replace("_", "/")
 
 
-def _algorithm_text(signer_info) -> str:
-    """Key type, padding scheme and hash, as the CMS signer info states them."""
+def _algorithm_text(signer_info, cert: x509.Certificate | None) -> str:
+    """Key type, padding scheme and hash, as the CMS signer info states them,
+    with the key size or curve from the signer's certificate."""
+    size = keyinfo.key_size(cert) if cert else ""
+    size = f" {size}" if size else ""
     alg = signer_info["signature_algorithm"]
     digest = _hash_name(signer_info["digest_algorithm"]["algorithm"].native)
     try:
@@ -1050,15 +1049,16 @@ def _algorithm_text(signer_info) -> str:
     except ValueError:  # not known to asn1crypto
         return f"{alg['algorithm'].native}, {digest}"
     if kind == "rsassa_pkcs1v15":
-        return f"RSA, PKCS#1 v1.5 padding, {digest}"
+        return f"RSA{size}, PKCS#1 v1.5 padding, {digest}"
     if kind == "rsassa_pss":
         params = alg["parameters"]
-        text = f"RSA, PSS padding, {_hash_name(params['hash_algorithm']['algorithm'].native)}"
+        pss_hash = _hash_name(params["hash_algorithm"]["algorithm"].native)
+        text = f"RSA{size}, PSS padding, {pss_hash}"
         mgf = _hash_name(params["mask_gen_algorithm"]["parameters"]["algorithm"].native)
         return f"{text} (MGF1 with {mgf}, {params['salt_length'].native}-byte salt)"
     if kind in ("ed25519", "ed448"):  # the hash is part of the scheme
         return kind.capitalize()
-    return f"{kind.upper()}, {digest}"  # ECDSA and DSA have no padding
+    return f"{kind.upper()}{size}, {digest}"  # ECDSA and DSA have no padding
 
 
 def _best_status(sig, registry, online: bool, past: _Past | None = None,
@@ -1356,7 +1356,7 @@ def inspect(path: str, online: bool = False, data: bytes | None = None) -> Inspe
             }.get(level, "")
         info.format = _format_text(so)
         try:
-            info.algorithm = _algorithm_text(sig.signer_info)
+            info.algorithm = _algorithm_text(sig.signer_info, sig.signer_cert)
         except Exception as e:
             log.info("cannot read the algorithm of %s: %r", info.field_name, e)
         loc = locations.get(info.field_name)
