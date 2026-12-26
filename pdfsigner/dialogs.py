@@ -235,12 +235,7 @@ class SignDialog(Adw.Dialog):
                 msg = "No token with a valid certificate found. Plug in your USB token and press refresh."
             row = Adw.ActionRow(title="No certificates", subtitle=msg, subtitle_lines=4)
             row.add_prefix(Gtk.Image(icon_name="dialog-warning-symbolic"))
-            rows = [row]
-            if errors:
-                err = Adw.ActionRow(title="Driver errors", subtitle="\n".join(errors),
-                                    subtitle_lines=6, subtitle_selectable=True)
-                rows.append(err)
-            self._set_cert_rows(rows)
+            self._set_cert_rows([row])  # driver errors are only logged
             self._update_sensitive()
             return False
 
@@ -257,20 +252,16 @@ class SignDialog(Adw.Dialog):
         rows, group, preselect = [], None, None
         last = (self.config.last_module, self.config.last_token_serial, self.config.last_cert_id)
         for e in entries:
-            if e.locked:
-                title = token_name(e)
-                subtitle = "Certificates are shown after login — enter the PIN and sign"
-            else:
-                title = e.subject_name or e.cert_label or "Certificate"
-                bits = []
-                if e.key_type:
-                    bits.append(f"{e.key_type} key")
-                if e.issuer_name:
-                    bits.append(f"{'issued' if bits else 'Issued'} by {e.issuer_name}")
-                if e.not_after:
-                    bits.append(f"valid until {e.not_after:%Y-%m-%d}")
-                bits.append(f"on {token_name(e)}")
-                subtitle = ", ".join(bits)
+            title = e.subject_name or e.cert_label or "Certificate"
+            bits = []
+            if e.key_type:
+                bits.append(f"{e.key_type} key")
+            if e.issuer_name:
+                bits.append(f"{'issued' if bits else 'Issued'} by {e.issuer_name}")
+            if e.not_after:
+                bits.append(f"valid until {e.not_after:%Y-%m-%d}")
+            bits.append(f"on {token_name(e)}")
+            subtitle = ", ".join(bits)
             row = Adw.ActionRow(title=GLib.markup_escape_text(title),
                                 subtitle=GLib.markup_escape_text(subtitle), subtitle_lines=3)
             check = Gtk.CheckButton(valign=Gtk.Align.CENTER)
@@ -302,8 +293,8 @@ class SignDialog(Adw.Dialog):
         if self._pin_saved:  # don't carry one token's saved PIN over to another
             self._set_pin("", saved=False)
         self.remember_row.set_visible(pinstore.available() and not entry.protected_auth)
-        # RSA-PSS only applies to RSA keys (a locked token's key is not known yet)
-        self.pss_row.set_visible(entry.cert is None or entry.cert.public_key.algorithm == "rsa")
+        # RSA-PSS only applies to RSA keys
+        self.pss_row.set_visible(entry.cert.public_key.algorithm == "rsa")
         if entry.protected_auth:
             self.pin_hint.set_label("This reader has a PIN pad: leave the PIN empty and "
                                     "enter it on the reader when asked.")
@@ -351,10 +342,9 @@ class SignDialog(Adw.Dialog):
         e = self.selected
         if e is None:
             return
-        if not e.locked:
-            self.config.last_module = e.module
-            self.config.last_token_serial = e.token_serial
-            self.config.last_cert_id = e.cert_id.hex()
+        self.config.last_module = e.module
+        self.config.last_token_serial = e.token_serial
+        self.config.last_cert_id = e.cert_id.hex()
         remember = self.remember_row.get_visible() and self.remember_row.get_active()
         if self.remember_row.get_visible():
             self.config.remember_pin = self.remember_row.get_active()

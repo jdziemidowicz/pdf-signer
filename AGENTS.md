@@ -124,6 +124,9 @@ There is no automated test suite. Verify changes by running the code:
   swapped after the scan), and uses the slot id only as a last resort.
   OpenSC's file cache is keyed by serial too, so `opensc_fix.drop_card_data()`
   must run before every `get_slots()` that leads to reading certificates.
+- **Tokens without visible certificates:** a token that shows no certificate
+  without a login is not listed, on purpose. Don't add a "log in to see
+  certificates" entry: it is misleading for empty tokens.
 - **One token user at a time:** two threads using the same PKCS#11 module
   at once corrupt memory (segfaults, "malloc(): unaligned tcache chunk" with
   SoftHSM). `token.scan_all()` takes `token.token_lock`, and the signing

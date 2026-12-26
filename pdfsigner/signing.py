@@ -341,15 +341,11 @@ def sign(req: SignRequest) -> list[str]:
                            "can't be signed again.")
 
     # Check before logging in, so an expired certificate costs no PIN attempt.
-    # A locked token's certificate is only known after login; resolve_locked()
-    # skips expired ones.
     problem = entry.validity_problem()
     if problem:
         raise RuntimeError(problem)
     session = tok.open_signing_session(entry, req.pin)
     try:
-        if entry.locked:
-            entry = tok.resolve_locked(session, entry)
         key_id = tok.find_private_key_id(session, entry)
         timestamper = None
         if req.tsa_url:

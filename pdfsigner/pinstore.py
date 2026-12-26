@@ -3,9 +3,7 @@ Secret Service provider) through libsecret.
 
 PINs are stored per token *and* certificate: cards of one kind can share the
 token label and serial (EuroCert CardOS cards all report serial "31"), and a
-PIN offered to the wrong card costs a failed attempt there. A token whose
-certificates are only readable after login is keyed with an empty
-certificate.
+PIN offered to the wrong card costs a failed attempt there.
 
 All calls are asynchronous and must be made from the GTK main thread; the
 keyring may show an unlock prompt.
@@ -46,7 +44,7 @@ def _attrs(entry) -> dict[str, str]:
     return {
         "token-label": entry.token_label,
         "token-serial": entry.token_serial,
-        "certificate": entry.cert.sha256.hex() if entry.cert is not None else "",
+        "certificate": entry.cert.sha256.hex(),
     }
 
 
@@ -70,10 +68,7 @@ def lookup(entry, callback) -> None:
 def store(entry, pin: str) -> None:
     if not available() or not pin:
         return
-    if entry.cert is not None:
-        label = f"PDF Signer PIN for {entry.subject_name} on {entry.token_label}"
-    else:
-        label = f"PDF Signer PIN for {entry.token_label}"
+    label = f"PDF Signer PIN for {entry.subject_name} on {entry.token_label}"
 
     def done(_src, res):
         try:

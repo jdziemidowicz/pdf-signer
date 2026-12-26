@@ -144,45 +144,37 @@ def _cn(name: x509.Name) -> str:
 
 @dataclass
 class CertEntry:
-    """A certificate found on a token (or a locked token whose certs need a PIN)."""
+    """A certificate found on a token."""
 
     module: str
     slot_id: int
     token_label: str
     token_serial: str
     protected_auth: bool  # PIN is entered on the reader's pin pad
-    cert: x509.Certificate | None = None
+    cert: x509.Certificate
     cert_id: bytes = b""
     cert_label: str = ""
     chain: list[x509.Certificate] = field(default_factory=list)
 
     @property
-    def locked(self) -> bool:
-        return self.cert is None
-
-    @property
     def subject_name(self) -> str:
-        return _cn(self.cert.subject) if self.cert else ""
+        return _cn(self.cert.subject)
 
     @property
     def issuer_name(self) -> str:
-        return _cn(self.cert.issuer) if self.cert else ""
+        return _cn(self.cert.issuer)
 
     @property
-    def not_after(self) -> datetime | None:
-        return self.cert.not_valid_after if self.cert else None
+    def not_after(self) -> datetime:
+        return self.cert.not_valid_after
 
     @property
     def expired(self) -> bool:
-        if not self.cert:
-            return False
         now = datetime.now(timezone.utc)
         return not (self.cert.not_valid_before <= now <= self.cert.not_valid_after)
 
     def validity_problem(self) -> str | None:
         """Why the certificate can't be used to sign now, or None."""
-        if not self.cert:
-            return None
         now = datetime.now(timezone.utc)
         if now < self.cert.not_valid_before:
             return (f"The certificate is not valid until "
@@ -195,12 +187,10 @@ class CertEntry:
     @property
     def key_type(self) -> str:
         """e.g. "RSA 2048-bit" or "ECC P-256"; "" if unknown."""
-        return keyinfo.key_type(self.cert) if self.cert else ""
+        return keyinfo.key_type(self.cert)
 
     @property
     def non_repudiation(self) -> bool:
-        if not self.cert:
-            return False
         ku = self.cert.key_usage_value
         return bool(ku and "non_repudiation" in ku.native)
 
@@ -274,7 +264,8 @@ def _entries_from_certs(base: dict, certs) -> list[CertEntry]:
 
 
 def scan_module(path: str) -> list[CertEntry]:
-    """List signing certificates on all tokens served by one module."""
+    """List signing certificates on all tokens served by one module. Tokens that
+    show no certificate without a login are left out."""
     lib = load_module(path)
     entries, needs_repair = _scan_lib(lib, path)
     if needs_repair:
@@ -325,9 +316,6 @@ def _scan_lib(lib, path: str) -> tuple[list[CertEntry], list[str]]:
             found = []
         if found:
             entries.extend(found)
-        elif token.flags & TokenFlag.LOGIN_REQUIRED:
-            # Some tokens only reveal certificates after login.
-            entries.append(CertEntry(**base))
         if (opensc_fix.is_opensc(path)
                 and not token.flags & TokenFlag.USER_PIN_INITIALIZED
                 and (os.path.realpath(path), base["token_serial"]) not in _repaired
@@ -359,7 +347,7 @@ def _scan_all(modules: list[str]) -> tuple[list[CertEntry], list[str]]:
             log.info("module %s failed: %r", path, e)
             errors.append(f"{os.path.basename(path)}: {e!r}")
     # Usable, qualified (non-repudiation) certificates first
-    entries.sort(key=lambda e: (e.locked, e.expired, not e.non_repudiation, e.subject_name))
+    entries.sort(key=lambda e: (e.expired, not e.non_repudiation, e.subject_name))
     return entries, errors
 
 
@@ -380,8 +368,7 @@ def _token_for(lib, entry: CertEntry):
     both (EuroCert CardOS cards have serial "31"), and one may have been
     swapped for another since the scan. So a token must also show the chosen
     certificate, even if it is the only match. The slot id only decides
-    between slots that all do, or for a token whose certificates can't be
-    read without a login."""
+    between slots that all do."""
     matches = []
     opensc_fix.drop_card_data()
     for slot in lib.get_slots(token_present=True):
@@ -392,7 +379,7 @@ def _token_for(lib, entry: CertEntry):
             continue
         if _token_ident(tok) == (entry.token_label, entry.token_serial):
             matches.append((slot.slot_id, tok))
-    if matches and entry.cert is not None:
+    if matches:
         # The scan read this certificate without a login, so the right token
         # still shows it.
         matches = [m for m in matches if _holds_cert(m[1], entry.cert)]
@@ -429,22 +416,6 @@ def open_signing_session(entry: CertEntry, pin: str | None):
     lib = load_module(entry.module)
     token = _token_for(lib, entry)
     return token.open(user_pin=_pin_arg(entry, pin))
-
-
-def resolve_locked(session, entry: CertEntry) -> CertEntry:
-    """After login, pick the signing certificate of a token that was locked."""
-    base = dict(module=entry.module, slot_id=entry.slot_id,
-                token_label=entry.token_label, token_serial=entry.token_serial,
-                protected_auth=entry.protected_auth)
-    found = _entries_from_certs(base, _read_certs(session))
-    if not found:
-        raise RuntimeError("No certificate found on the token")
-    found = [e for e in found if not e.expired]
-    if not found:
-        raise RuntimeError("All certificates on the token have expired. "
-                           "Use a token with a valid certificate.")
-    found.sort(key=lambda e: not e.non_repudiation)
-    return found[0]
 
 
 def find_private_key_id(session, entry: CertEntry) -> bytes | None:
@@ -515,7 +486,7 @@ def use_raw_mechanism(session, entry: CertEntry) -> bool:
     except Exception as e:
         log.info("cannot query mechanisms: %r", e)
         return False
-    algo = entry.cert.public_key.algorithm if entry.cert else "rsa"
+    algo = entry.cert.public_key.algorithm
     if algo == "rsa":
         combined, raw = Mechanism.SHA256_RSA_PKCS, Mechanism.RSA_PKCS
     elif algo == "ec":
