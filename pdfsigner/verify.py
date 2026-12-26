@@ -22,7 +22,6 @@ from pathlib import Path
 
 import pymupdf
 from asn1crypto import pem, x509
-from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.sign.diff_analysis import ModificationLevel
 from pyhanko.sign.validation import validate_pdf_signature, validate_pdf_timestamp
 from pyhanko.sign.validation.settings import KeyUsageConstraints
@@ -30,7 +29,7 @@ from pyhanko.sign.validation.status import SignatureCoverageLevel
 from pyhanko_certvalidator import ValidationContext
 from pyhanko_certvalidator.registry import SimpleTrustManager, TrustManager
 
-from . import keyinfo
+from . import encryption, keyinfo
 from .config import check_unchanged, write_atomic
 
 log = logging.getLogger(__name__)
@@ -622,10 +621,12 @@ def _has_vri_entry(reader, sig) -> bool:
     return DocumentSecurityStore.sig_content_identifier(sig.pkcs7_content) in entries
 
 
-def add_ltv(path: str, output_path: str, data: bytes | None = None) -> list[str]:
+def add_ltv(path: str, output_path: str, data: bytes | None = None,
+            password: str | None = None) -> list[str]:
     """Add long-term validation data (certificates, OCSP responses, CRLs) for
     every signature in `path`, writing the result to `output_path`. `data` is
     the document as shown to the user; raises if `path` holds anything else.
+    `password` opens it if it is encrypted.
     Returns notes about signatures that couldn't be covered."""
     from pyhanko.sign.validation import add_validation_info
 
@@ -634,9 +635,7 @@ def add_ltv(path: str, output_path: str, data: bytes | None = None) -> list[str]
             data = f.read()
     original = data
     check_unchanged(path, original)
-    reader = PdfFileReader(io.BytesIO(data), strict=False)
-    if reader.encrypted:
-        raise RuntimeError("Encrypted PDF files are not supported")
+    reader = encryption.open_reader(data, password)
     sigs = list(reader.embedded_signatures)
     if not sigs:
         raise RuntimeError("This document isn't signed")
@@ -651,7 +650,7 @@ def add_ltv(path: str, output_path: str, data: bytes | None = None) -> list[str]
 
     notes, added = [], 0
     for i in range(len(sigs)):
-        reader = PdfFileReader(io.BytesIO(data), strict=False)
+        reader = encryption.open_reader(data, password)
         sig = reader.embedded_signatures[i]
         label = sig.field_name or f"signature {i + 1}"
         try:
@@ -672,10 +671,12 @@ def add_ltv(path: str, output_path: str, data: bytes | None = None) -> list[str]
 
 # ----- helpers ---------------------------------------------------------------------
 
-def _widget_locations(data: bytes) -> dict[str, tuple[int, tuple]]:
+def _widget_locations(data: bytes, password: str | None = None) -> dict[str, tuple[int, tuple]]:
     locs = {}
     try:
         doc = pymupdf.open(stream=data)
+        if doc.needs_pass:
+            doc.authenticate(password or "")
         for page in doc:
             for w in page.widgets(types=[pymupdf.PDF_WIDGET_TYPE_SIGNATURE]):
                 r = w.rect * page.rotation_matrix  # to displayed coordinates
@@ -1305,15 +1306,17 @@ def _fill_doc_timestamp(status, info: SignatureInfo, registry):
         "Document timestamp, with warnings"
 
 
-def inspect(path: str, online: bool = False, data: bytes | None = None) -> InspectResult:
+def inspect(path: str, online: bool = False, data: bytes | None = None,
+            password: str | None = None) -> InspectResult:
     """Validate the signatures in `data` (the document as shown to the user),
-    or in the file at `path` if it isn't given."""
+    or in the file at `path` if it isn't given. `password` opens an encrypted
+    document."""
     if data is None:
         with open(path, "rb") as f:
             data = f.read()
-    reader = PdfFileReader(io.BytesIO(data), strict=False)
+    reader = encryption.open_reader(data, password)
     sigs = list(reader.embedded_signatures)
-    locations = _widget_locations(data)
+    locations = _widget_locations(data, password)
 
     registry, tl_note = None, ""
     no_eu_signer = False  # then no signature can be a QES

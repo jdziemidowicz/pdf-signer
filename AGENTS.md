@@ -23,6 +23,7 @@ general PDF editing features.
 | `pdfsigner/token.py` | PKCS#11 module discovery, token and certificate scanning, login, key lookup |
 | `pdfsigner/opensc_fix.py` | Workaround for OpenSC's CardOS 5.3 PIN directory bug (see below) |
 | `pdfsigner/verify.py` | Validates existing signatures; optional EU Trusted List, qualification and OCSP/CRL checks |
+| `pdfsigner/encryption.py` | Unlocks password-protected PDFs for pyHanko (`open_reader()`) and checks the author's permissions (`may_sign()`) |
 | `pdfsigner/keyinfo.py` | Key type, size and curve names shown in the sign dialog and signature details |
 | `pdfsigner/config.py` | `Config` dataclass stored as JSON in `~/.config/pdf-signer/config.json` |
 | `pdfsigner/data/` | App icon |
@@ -211,6 +212,17 @@ There is no automated test suite. Verify changes by running the code:
   program may have replaced the file, and the user would sign something they
   haven't seen. `config.check_unchanged()` refuses to sign or save over a file
   that changed.
+- **Encrypted documents:** pyHanko reads no signatures until the reader is
+  unlocked, even when the file opens without a password. Always get readers from
+  `encryption.open_reader(data, password)`, never `PdfFileReader(...)`, and pass
+  the password along with `data`. It is kept in memory only (`MainWindow.password`);
+  never log or save it. The app adds a new signature field, which needs
+  permission bits 4 and 6 (ISO 32000-2, table 22) or the owner password; pyHanko
+  enforces neither, so `encryption.may_sign()` does, and `signing.sign()` checks
+  it before logging in. Adding LTV data isn't restricted.
+  `_patch_direct_encrypt_dict()` lets pyHanko update files with the
+  encryption dictionary directly in the trailer (MuPDF writes these). Test
+  with files made by qpdf (RC4, AES-128, AES-256) and by MuPDF.
 - **Expired certificates:** `verify._validate_signature()` first validates
   as of now. Only if a certificate in the chain has expired does it validate
   again as of a time proven by a *trusted* timestamp (`_Past`): the

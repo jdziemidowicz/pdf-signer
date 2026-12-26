@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import logging
 import os
 import sys
@@ -16,10 +15,10 @@ import pymupdf
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
 from . import APP_ID, APP_NAME, VERSION
-from . import pinstore, signing
+from . import encryption, pinstore, signing
 from . import token as tok
 from .config import APPEARANCE_IMAGE, APPEARANCE_TEXT, Config
-from .dialogs import PreferencesDialog, SignaturesDialog, SignDialog, TokenScanner, _filter, _filters, friendly_error, show_error
+from .dialogs import PreferencesDialog, SignaturesDialog, SignDialog, TokenScanner, _filter, _filters, ask_password, friendly_error, show_error
 from .viewer import DEFAULT_BOX, PageView
 
 log = logging.getLogger(__name__)
@@ -43,6 +42,8 @@ class MainWindow(Adw.ApplicationWindow):
         # The file's content when it was opened. Showing, checking and signing
         # all use these bytes, so the file can't be swapped in between.
         self.data: bytes = b""
+        self.password: str | None = None  # opened the document, only kept in memory
+        self.restricted = False  # the author doesn't allow signing it
         self.doc: pymupdf.Document | None = None
         self.fit_width = True
         self.busy = False
@@ -80,6 +81,14 @@ class MainWindow(Adw.ApplicationWindow):
                                  use_markup=False)
         self.banner.set_action_name("win.signatures")
         self.signature_count = 0
+
+        # banner for documents whose author doesn't allow signing
+        self.restricted_banner = Adw.Banner(
+            revealed=False, use_markup=False, button_label="Enter Password…",
+            title="The author doesn't allow signing this document without the "
+                  "permissions password.")
+        self.restricted_banner.connect("button-clicked",
+                                       lambda *_: self.ask_permissions_password())
 
         # page view
         self.view = PageView()
@@ -122,6 +131,7 @@ class MainWindow(Adw.ApplicationWindow):
 
         doc_view = Adw.ToolbarView()
         doc_view.add_top_bar(self.banner)
+        doc_view.add_top_bar(self.restricted_banner)
         doc_view.set_content(self.scroller)
         doc_view.add_bottom_bar(bottom)
 
@@ -220,11 +230,18 @@ class MainWindow(Adw.ApplicationWindow):
             self.title.set_title(APP_NAME)
             self.title.set_subtitle("")
         sel = self.view.has_selection()
-        self.sign_action.set_enabled(has_doc and sel and not self.busy and not self.locked_by)
+        self.sign_action.set_enabled(has_doc and sel and not self.busy and not self.locked_by
+                                     and not self.restricted)
+        # (a locked document can't be signed with any password)
+        self.restricted_banner.set_revealed(has_doc and self.restricted and not self.locked_by)
         if has_doc and self.locked_by:
             self.sign_btn.set_tooltip_text("This document is locked and can't be signed again")
             self.hint.set_label("This document is locked by a signature and can't be "
                                 "signed again.")
+            return
+        if has_doc and self.restricted:
+            self.sign_btn.set_tooltip_text("The author doesn't allow signing this document")
+            self.hint.set_label("Signing this document needs the permissions password.")
             return
         self.sign_btn.set_tooltip_text("Sign the document (Ctrl+S)" if sel else
                                        "Place the signature on the page first")
@@ -273,23 +290,50 @@ class MainWindow(Adw.ApplicationWindow):
             return True
         return False
 
-    def open_file(self, path: str, keep_page: bool = False):
+    def open_file(self, path: str, keep_page: bool = False, password: str | None = None):
         try:
             with open(path, "rb") as f:
                 data = f.read()
-            doc = pymupdf.open(stream=data)
+        except OSError as e:
+            show_error(self, "Cannot open file", f"{os.path.basename(path)}: {e}")
+            return
+        self._open_data(path, data, keep_page, password)
+
+    def _open_data(self, path: str, data: bytes, keep_page: bool = False,
+                   password: str | None = None):
+        name = os.path.basename(path)
+        doc = None
+        try:
+            try:
+                doc = pymupdf.open(stream=data)
+            except Exception:
+                encryption.check_supported(data)  # MuPDF's message doesn't say why
+                raise
             if not doc.is_pdf:
                 raise ValueError("Not a PDF document")
-            if doc.needs_pass:
-                raise ValueError("Password-protected PDF files are not supported")
+            may_sign = True
+            if doc.needs_pass or doc.metadata.get("encryption"):
+                may_sign = encryption.may_sign(data, password)
+                if doc.needs_pass and not doc.authenticate(password or ""):
+                    raise encryption.PasswordNeeded()
+        except encryption.PasswordNeeded:
+            doc.close()
+            ask_password(
+                self, "Password required" if password is None else "Incorrect password",
+                f"Enter the password to open {name}.",
+                lambda pw: self._open_data(path, data, keep_page, pw))
+            return
         except Exception as e:
-            show_error(self, "Cannot open file", f"{os.path.basename(path)}: {e}")
+            if doc is not None:
+                doc.close()
+            show_error(self, "Cannot open file", f"{name}: {e}")
             return
         # keep_page: the same document reopened (after signing), stay in place
         anchor = self.view.view_anchor() if keep_page and self.doc else None
         if self.doc:
             self.doc.close()
-        self.doc, self.path, self.data = doc, path, data
+        self.doc, self.path, self.data, self.password = doc, path, data, password
+        self.restricted = not may_sign
         self.view.set_document(doc)
         self.view.scroll_to(*(anchor or (0,)))
         self.fit_width = True
@@ -299,14 +343,38 @@ class MainWindow(Adw.ApplicationWindow):
             self.scanner.start()
         self._update_ui()
 
+    def ask_permissions_password(self, heading="Permissions password"):
+        """Lift the author's restrictions on the open document."""
+        path, data = self.path, self.data
+
+        def unlock(password):
+            if self.data is not data or not self.restricted:
+                return  # another document was opened meanwhile
+            try:
+                allowed = encryption.may_sign(data, password)
+            except encryption.PasswordNeeded:
+                allowed = False
+            except Exception as e:
+                show_error(self, "Cannot unlock the document", str(e))
+                return
+            if allowed:
+                self._open_data(path, data, keep_page=True, password=password)
+            else:
+                self.ask_permissions_password("Incorrect permissions password")
+
+        ask_password(self, heading,
+                     "The author set a separate password for changing this document. "
+                     "Enter it to sign.", unlock)
+
     def show_signatures(self):
         if self.doc and self.signature_count:
             SignaturesDialog(self.path, self.data, self._show_signature_on_page,
                              online=self.config.online_checks,
-                             on_ltv_added=self._ltv_added).present(self)
+                             on_ltv_added=self._ltv_added,
+                             password=self.password).present(self)
 
     def _ltv_added(self, path, notes):
-        self.open_file(path, keep_page=True)
+        self.open_file(path, keep_page=True, password=self.password)
         if notes:
             show_error(self, "Validation data added for some signatures",
                        "These signatures could not be covered:\n\n" + "\n".join(notes))
@@ -323,17 +391,15 @@ class MainWindow(Adw.ApplicationWindow):
     def _show_existing_signatures(self):
         count, locked_by = 0, None
         try:
-            from pyhanko.pdf_utils.reader import PdfFileReader
-
             from . import verify
-            reader = PdfFileReader(io.BytesIO(self.data), strict=False)
+            reader = encryption.open_reader(self.data, self.password)
             count = len(reader.embedded_signatures)
             locked_by = verify.locking_signer(reader)
-        except Exception:
-            pass
+        except Exception as e:
+            log.info("cannot read the signatures: %r", e)
         self.signature_count = count
         self.locked_by = locked_by
-        self.view.locked = bool(locked_by)
+        self.view.locked = bool(locked_by) or self.restricted
         self._check_id += 1
         self._set_banner(f"Checking {count} signature{'s' if count > 1 else ''}…"
                          if count else "", None)
@@ -345,12 +411,12 @@ class MainWindow(Adw.ApplicationWindow):
         say in the banner whether any is invalid, the document was modified, or
         a signature isn't a qualified electronic signature."""
         online = self.config.online_checks
-        path, data = self.path, self.data
+        path, data, password = self.path, self.data, self.password
 
         def work():
             from . import verify
             try:
-                result = verify.inspect(path, online=online, data=data)
+                result = verify.inspect(path, online=online, data=data, password=password)
             except Exception as e:
                 log.info("signature check failed: %r", e)
                 result = None
@@ -426,7 +492,7 @@ class MainWindow(Adw.ApplicationWindow):
             placement=self.view.placement(), appearance=c.appearance,
             image_path=c.image_path, show_date=c.show_date,
             tsa_url=c.tsa_url, ltv=c.ltv, archive_timestamp=c.archive_timestamp,
-            pss=pss, lock=lock, data=self.data)
+            pss=pss, lock=lock, data=self.data, password=self.password)
         self.busy = True
         self.stack.set_visible_child_name("busy")
         self._update_ui()
@@ -462,7 +528,7 @@ class MainWindow(Adw.ApplicationWindow):
         if req.entry.subject_name:
             self._last_signer = req.entry.subject_name
             self.refresh_preview()
-        self.open_file(req.output_path, keep_page=True)
+        self.open_file(req.output_path, keep_page=True, password=req.password)
         toast = Adw.Toast(title=f"Signed and saved {os.path.basename(req.output_path)}",
                           button_label="Show in Folder", timeout=8)
         toast.connect("button-clicked", lambda *_: self._show_in_folder(req.output_path))

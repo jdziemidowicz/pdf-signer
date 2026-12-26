@@ -25,7 +25,7 @@ from pyhanko.sign.signers.pdf_byterange import BuildProps
 from pyhanko_certvalidator.registry import SimpleCertificateStore
 from pyhanko.stamp import StaticStampStyle, TextStampStyle
 
-from . import APP_NAME, VERSION
+from . import APP_NAME, VERSION, encryption
 from . import token as tok
 from .config import APPEARANCE_IMAGE, APPEARANCE_IMAGE_TEXT, APPEARANCE_TEXT, check_unchanged, write_atomic
 
@@ -133,6 +133,7 @@ class SignRequest:
     # The document as shown to the user. These bytes are signed, and signing is
     # refused if input_path holds anything else by then. None: read input_path.
     data: bytes | None = None
+    password: str | None = None  # opens the document, if it is encrypted
 
 
 # RSA-PSS with SHA-256, MGF1 with SHA-256 and a 32-byte salt (the hash length,
@@ -331,9 +332,11 @@ def sign(req: SignRequest) -> list[str]:
         with open(req.input_path, "rb") as inf:
             data = inf.read()
 
-    writer = IncrementalPdfFileWriter(io.BytesIO(data), strict=False)
-    if writer.prev.encrypted:
-        raise RuntimeError("Encrypted PDF files are not supported")
+    # An encrypted document stays encrypted, with the same passwords
+    if not encryption.may_sign(data, req.password):
+        raise RuntimeError("The author of this document doesn't allow signing it without "
+                           "the permissions password.")
+    writer = IncrementalPdfFileWriter.from_reader(encryption.open_reader(data, req.password))
     from . import verify
     locked_by = verify.locking_signer(writer.prev)
     if locked_by:

@@ -14,6 +14,9 @@ much like "Sign with certificate" in Adobe Acrobat Reader.
   PNG/JPEG image (without one, the stamp shows text only). Names with diacritics (ą, ł, ż…) work.
 - Existing signatures are preserved (incremental update), so a document can be
   signed by several people.
+- Password-protected PDFs: the app asks for the password, and the signed file
+  stays encrypted with the same passwords. If the author restricted changes,
+  signing needs the permissions (owner) password. Passwords are never saved.
 - Optional **Lock document** in the signing dialog (for that signing only), like
   Acrobat's "Lock document after signing": no changes or further signatures
   are allowed afterwards. A locked document opens with a notice and can't be
@@ -100,7 +103,8 @@ Run with `PDF_SIGNER_LOG=info pdf-signer` to see driver errors.
 
 ## Limitations
 
-- Encrypted or password-protected PDFs are not supported.
+- PDFs encrypted to a recipient's certificate (instead of with a password) are
+  not supported, and the app can't add encryption to a PDF.
 - The archival timestamp chain (B-LTA) isn't renewed automatically.
 - Revocation data embedded in a document (PAdES-LT/LTA) is used only once a
   certificate has expired and a trusted timestamp proves that the signature

@@ -45,6 +45,26 @@ def show_error(parent, heading: str, body: str):
     dlg.present(parent)
 
 
+def ask_password(parent, heading: str, body: str, on_password):
+    """Ask for a document's password; on_password(text) unless cancelled."""
+    dlg = Adw.AlertDialog.new(heading, body)
+    group = Adw.PreferencesGroup()
+    row = Adw.PasswordEntryRow(title="Password", activates_default=True)
+    group.add(row)
+    dlg.set_extra_child(group)
+    dlg.add_response("cancel", "Cancel")
+    dlg.add_response("unlock", "Unlock")
+    dlg.set_response_appearance("unlock", Adw.ResponseAppearance.SUGGESTED)
+    dlg.set_response_enabled("unlock", False)
+    dlg.set_default_response("unlock")
+    dlg.set_close_response("cancel")
+    dlg.set_focus(row)
+    row.connect("changed", lambda *_: dlg.set_response_enabled("unlock", bool(row.get_text())))
+    dlg.connect("response", lambda _d, response:
+                on_password(row.get_text()) if response == "unlock" else None)
+    dlg.present(parent)
+
+
 def friendly_error(exc: BaseException) -> str:
     name = type(exc).__name__
     messages = {
@@ -595,11 +615,12 @@ class SignaturesDialog(Adw.Dialog):
     on_show(page, rect) is called for “Show on page”."""
 
     def __init__(self, path: str, data: bytes, on_show, online: bool = False,
-                 on_ltv_added=None):
+                 on_ltv_added=None, password: str | None = None):
         super().__init__(title="Signatures", content_width=640, content_height=720)
         self.on_show = on_show
         self.path = path
         self.data = data  # the document as shown in the window
+        self.password = password  # opens it, if it is encrypted
         self.online = online
         self.on_ltv_added = on_ltv_added
         view = Adw.ToolbarView()
@@ -619,7 +640,8 @@ class SignaturesDialog(Adw.Dialog):
         def work():
             from . import verify
             try:
-                result, err = verify.inspect(path, online=online, data=data), None
+                result, err = verify.inspect(path, online=online, data=data,
+                                             password=password), None
             except Exception as e:
                 result, err = None, e
             GLib.idle_add(self._done, result, err)
@@ -682,12 +704,12 @@ class SignaturesDialog(Adw.Dialog):
         button.set_sensitive(False)
         button.set_child(Adw.ButtonContent(label="Adding validation data…",
                                            icon_name="content-loading-symbolic"))
-        path, data = self.path, self.data
+        path, data, password = self.path, self.data, self.password
 
         def work():
             from . import verify
             try:
-                notes, err = verify.add_ltv(path, path, data=data), None
+                notes, err = verify.add_ltv(path, path, data=data, password=password), None
             except Exception as e:
                 notes, err = [], e
             GLib.idle_add(self._ltv_done, notes, err)
