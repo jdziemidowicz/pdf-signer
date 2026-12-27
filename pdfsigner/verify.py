@@ -609,6 +609,19 @@ def locking_signer(reader) -> str | None:
     return None
 
 
+def empty_signature_fields(reader, data: bytes,
+                           password: str | None = None) -> list[tuple[str, int | None]]:
+    """(name, 0-based page or None) of each signature field that the author
+    prepared and nobody has signed yet."""
+    from pyhanko.sign.fields import enumerate_sig_fields
+
+    names = [name for name, _, _ in enumerate_sig_fields(reader, filled_status=False)]
+    if not names:
+        return []  # the usual case: don't go through all the pages
+    locations = _widget_locations(data, password)
+    return [(name, locations[name][0] if name in locations else None) for name in names]
+
+
 def _has_vri_entry(reader, sig) -> bool:
     """Whether the document already has a VRI entry for `sig`. Replacing one
     counts as modifying the document for the signatures made after it."""

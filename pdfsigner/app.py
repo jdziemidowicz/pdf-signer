@@ -90,6 +90,12 @@ class MainWindow(Adw.ApplicationWindow):
         self.restricted_banner.connect("button-clicked",
                                        lambda *_: self.ask_permissions_password())
 
+        # banner for documents with prepared signature fields (information only:
+        # signing always adds a new field)
+        self.fields_banner = Adw.Banner(revealed=False, use_markup=False,
+                                        button_label="Dismiss")
+        self.fields_banner.connect("button-clicked", lambda b: b.set_revealed(False))
+
         # page view
         self.view = PageView()
         self.view.connect("selection-changed", self._on_selection_changed)
@@ -132,6 +138,7 @@ class MainWindow(Adw.ApplicationWindow):
         doc_view = Adw.ToolbarView()
         doc_view.add_top_bar(self.banner)
         doc_view.add_top_bar(self.restricted_banner)
+        doc_view.add_top_bar(self.fields_banner)
         doc_view.set_content(self.scroller)
         doc_view.add_bottom_bar(bottom)
 
@@ -389,14 +396,18 @@ class MainWindow(Adw.ApplicationWindow):
         self.view.flash(page, rect)
 
     def _show_existing_signatures(self):
-        count, locked_by = 0, None
+        count, locked_by, empty_fields = 0, None, []
         try:
             from . import verify
             reader = encryption.open_reader(self.data, self.password)
             count = len(reader.embedded_signatures)
             locked_by = verify.locking_signer(reader)
+            empty_fields = verify.empty_signature_fields(reader, self.data, self.password)
         except Exception as e:
             log.info("cannot read the signatures: %r", e)
+        if empty_fields:
+            self.fields_banner.set_title(empty_fields_text(empty_fields))
+        self.fields_banner.set_revealed(bool(empty_fields))
         self.signature_count = count
         self.locked_by = locked_by
         self.view.locked = bool(locked_by) or self.restricted
@@ -546,6 +557,17 @@ class MainWindow(Adw.ApplicationWindow):
 
 def _names(sigs) -> str:
     return ", ".join(dict.fromkeys(s.signer or s.field_name for s in sigs))
+
+
+def empty_fields_text(empty_fields) -> str:
+    """Banner text for verify.empty_signature_fields()."""
+    n = len(empty_fields)
+    shown = [name + (f" (page {page + 1})" if page is not None else "")
+             for name, page in empty_fields[:3]]
+    if n > 3:
+        shown.append(f"{n - 3} more")
+    return (f"This document has {n} empty signature field{'s' if n > 1 else ''}: "
+            f"{', '.join(shown)}.")
 
 
 def signature_summary(result) -> tuple[str, str]:
