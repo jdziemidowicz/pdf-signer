@@ -216,6 +216,10 @@ There is no automated test suite. Verify changes by running the code:
   certificate. `verify._revocation_problem()` revalidates the path hard-fail
   with the fetched data before "Not revoked" is claimed. A revocation found
   with one trust source is final; don't let the next source overwrite it.
+  All validation contexts of one `inspect()` call share their fetchers
+  (`verify._SharedFetcherBackend`, through `_timing_args()`), so each OCSP
+  or CRL request is made once. Each context still closes the HTTP session at
+  the end of its `asyncio.run`, as a session belongs to its event loop.
 - **One copy of the document:** `MainWindow.open_file()` reads the file once
   into `self.data`; viewing, the banner, the Signatures dialog, signing and
   adding LTV data all use those bytes. Don't read the path again: another

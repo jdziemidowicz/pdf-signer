@@ -30,6 +30,7 @@ from pyhanko.sign.validation import validate_pdf_signature, validate_pdf_timesta
 from pyhanko.sign.validation.settings import KeyUsageConstraints
 from pyhanko.sign.validation.status import SignatureCoverageLevel
 from pyhanko_certvalidator import ValidationContext
+from pyhanko_certvalidator.fetchers.api import FetcherBackend, OwnedFetcherBackend
 from pyhanko_certvalidator.registry import SimpleTrustManager, TrustManager
 
 from . import encryption, keyinfo
@@ -1001,10 +1002,46 @@ def _settled(status) -> bool:
     return status.trusted or status.revocation_details is not None
 
 
+class _SharedFetcherBackend(FetcherBackend):
+    """One set of fetchers (issuer certificates, OCSP, CRL) for all the
+    validation contexts of one inspect() call, so that what one fetched the
+    others reuse: checking several signatures, each against more than one
+    trust source, asked the same OCSP responder the same question many times.
+    Each context gets it as its own (OwnedFetcherBackend) and closes the
+    HTTP session when its asyncio.run ends; the next context opens a new one,
+    as a session belongs to the event loop that made it. The answers stay."""
+
+    def __init__(self):
+        from pyhanko_certvalidator.fetchers.aiohttp_fetchers import AIOHttpFetcherBackend
+
+        self._backend = AIOHttpFetcherBackend()
+        self._fetchers = None
+
+    def get_fetchers(self):
+        if self._fetchers is None:
+            self._fetchers = self._backend.get_fetchers()
+        return self._fetchers
+
+    async def close(self):
+        await self._backend.close()
+
+
+_fetching = threading.local()  # .backend: the inspect() call's shared fetchers
+
+
+def _fetch_args() -> dict:
+    """ValidationContext arguments for fetching with the shared fetchers."""
+    backend = getattr(_fetching, "backend", None)
+    if backend is None:
+        return {}
+    return {"fetcher_backend": OwnedFetcherBackend(backend)}
+
+
 def _timing_args(online: bool, past: _Past | None) -> dict:
     """ValidationContext arguments for validating now or in the past."""
     if past is None:
-        return {"allow_fetching": online, "revocation_mode": "soft-fail"}
+        return {"allow_fetching": online, "revocation_mode": "soft-fail",
+                **(_fetch_args() if online else {})}
     # Revocation data is usually fetched just after signing. "Not revoked"
     # then also holds for the time of signing, hence retroactive_revinfo.
     return {"allow_fetching": False, "revocation_mode": "soft-fail", "moment": past.at,
@@ -1360,6 +1397,15 @@ def inspect(path: str, online: bool = False, data: bytes | None = None,
     """Validate the signatures in `data` (the document as shown to the user),
     or in the file at `path` if it isn't given. `password` opens an encrypted
     document."""
+    _fetching.backend = _SharedFetcherBackend() if online else None
+    try:
+        return _inspect(path, online, data, password)
+    finally:
+        _fetching.backend = None
+
+
+def _inspect(path: str, online: bool, data: bytes | None,
+             password: str | None) -> InspectResult:
     if data is None:
         with open(path, "rb") as f:
             data = f.read()
