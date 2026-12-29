@@ -281,9 +281,11 @@ class SignDialog(Adw.Dialog):
             if e.not_after:
                 bits.append(f"valid until {e.not_after:%Y-%m-%d}")
             bits.append(f"on {token_name(e)}")
-            subtitle = ", ".join(bits)
+            # One card may show up through several drivers, so name the driver
+            subtitle = f"{', '.join(bits)}\nDriver: {os.path.basename(e.module)}"
             row = Adw.ActionRow(title=GLib.markup_escape_text(title),
-                                subtitle=GLib.markup_escape_text(subtitle), subtitle_lines=3)
+                                subtitle=GLib.markup_escape_text(subtitle), subtitle_lines=4,
+                                tooltip_text=e.module)
             check = Gtk.CheckButton(valign=Gtk.Align.CENTER)
             if group is None:
                 group = check
