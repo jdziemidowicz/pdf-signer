@@ -97,8 +97,10 @@ There is no automated test suite. Verify changes by running the code:
   (`token.pss_raw_mechanism()` decides). PSS uses SHA-256, MGF1-SHA-256 and a
   32-byte salt (`signing._PSS_SHA256`).
 - **Hash choice:** `token.signing_digest()` picks SHA-384 for 384-bit curves,
-  SHA-512 for larger ones and SHA-256 otherwise. `use_raw_mechanism()` must check for the token mechanism
-  with that same hash.
+  SHA-512 for larger ones and SHA-256 otherwise. EdDSA fixes the hash in CMS
+  (RFC 8419): SHA-512 for Ed25519, SHAKE256 for Ed448; pyHanko refuses any
+  other. `use_raw_mechanism()` must check for the token mechanism
+  with that same hash. SoftHSM supports Ed25519 and Ed448 keys for testing.
 - **PIN for every signature:** some keys (YubiKey PIV slot 9c) have
   `CKA_ALWAYS_AUTHENTICATE` set and refuse to sign with `CKR_USER_NOT_LOGGED_IN`
   unless the PIN is sent again between C_SignInit and C_Sign.

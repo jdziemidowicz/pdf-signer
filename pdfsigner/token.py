@@ -465,8 +465,13 @@ def needs_pin_per_signature(session, key_id: bytes | None) -> bool:
 
 def signing_digest(cert: x509.Certificate) -> str:
     """The hash to sign with: as strong as the key for elliptic curves (SHA-384
-    for 384-bit ones, SHA-512 for larger ones), otherwise SHA-256."""
+    for 384-bit ones, SHA-512 for larger ones), otherwise SHA-256. EdDSA in CMS
+    fixes the hash: SHA-512 for Ed25519, SHAKE256 for Ed448 (RFC 8419)."""
     pub = cert.public_key
+    if pub.algorithm == "ed25519":
+        return "sha512"
+    if pub.algorithm == "ed448":
+        return "shake256"
     if pub.algorithm == "ec":
         if pub.bit_size > 384:  # P-521, brainpoolP512r1
             return "sha512"
