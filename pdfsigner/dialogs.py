@@ -775,6 +775,8 @@ class SignaturesDialog(Adw.Dialog):
             g.add(_prop_row("Long-term validation", s.ltv, 3))
         if s.timestamp and s.kind == "signature":
             g.add(_prop_row("Timestamp", s.timestamp, 4))
+        if s.timestamp_algorithm:
+            g.add(_prop_row("Timestamp algorithm", s.timestamp_algorithm, 2))
         if s.error:
             g.add(_prop_row("Problem", s.error, 3))
 

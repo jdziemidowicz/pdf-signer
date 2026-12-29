@@ -308,6 +308,9 @@ class SignatureInfo:
     timestamp: str = ""
     format: str = ""  # PAdES (CAdES) or plain PKCS#7, from /SubFilter
     algorithm: str = ""  # key type and size, padding scheme and hash
+    # hash the timestamp covers and, for a signature's timestamp, how the
+    # authority signed it
+    timestamp_algorithm: str = ""
     cert: CertDetails | None = None
     chain: list[str] = field(default_factory=list)
     error: str = ""
@@ -1148,6 +1151,41 @@ def _algorithm_text(signer_info, cert: x509.Certificate | None) -> str:
     return f"{kind.upper()}{size}, {digest}"  # ECDSA and DSA have no padding
 
 
+def _token_signer_cert(signed_data) -> x509.Certificate | None:
+    """The certificate in a CMS SignedData that its first signer names."""
+    sid = signed_data["signer_infos"][0]["sid"]
+    for choice in signed_data["certificates"] or []:
+        cert = choice.chosen
+        if not isinstance(cert, x509.Certificate):
+            continue
+        if sid.name == "issuer_and_serial_number":
+            if (cert.issuer == sid.chosen["issuer"]
+                    and cert.serial_number == sid.chosen["serial_number"].native):
+                return cert
+        elif cert.key_identifier == sid.chosen.native:
+            return cert
+    return None
+
+
+def _imprint_hash(signed_data) -> str:
+    """The hash of the timestamped data, from a timestamp token's TSTInfo."""
+    tst_info = signed_data["encap_content_info"]["content"].parsed
+    return _hash_name(tst_info["message_imprint"]["hash_algorithm"]["algorithm"].native)
+
+
+def _signature_timestamp_algorithm(signer_info) -> str:
+    """For the timestamp on a signature: the hash of the signature value it
+    covers and the authority's signature algorithm. Empty if there is none."""
+    for attr in signer_info["unsigned_attrs"] or []:
+        if attr["type"].native != "signature_time_stamp_token":
+            continue
+        signed_data = attr["values"][0]["content"]
+        signed_by = _algorithm_text(signed_data["signer_infos"][0],
+                                    _token_signer_cert(signed_data))
+        return f"{_imprint_hash(signed_data)} hash of the signature, signed with {signed_by}"
+    return ""
+
+
 def _best_status(sig, registry, online: bool, past: _Past | None = None,
                  ts_past: _Past | None = None):
     """Validate against each trust source in turn and return (status, signer_vc,
@@ -1457,6 +1495,13 @@ def _inspect(path: str, online: bool, data: bytes | None,
             info.algorithm = _algorithm_text(sig.signer_info, sig.signer_cert)
         except Exception as e:
             log.info("cannot read the algorithm of %s: %r", info.field_name, e)
+        try:
+            # a document timestamp's own algorithm is in info.algorithm
+            info.timestamp_algorithm = (
+                f"{_imprint_hash(sig.signed_data)} hash of the document" if is_ts
+                else _signature_timestamp_algorithm(sig.signer_info))
+        except Exception as e:
+            log.info("cannot read the timestamp algorithm of %s: %r", info.field_name, e)
         loc = locations.get(info.field_name)
         if loc:
             info.page, info.rect = loc
