@@ -134,6 +134,14 @@ There is no automated test suite. Verify changes by running the code:
   at once corrupt memory (segfaults, "malloc(): unaligned tcache chunk" with
   SoftHSM). `token.scan_all()` takes `token.token_lock`, and the signing
   worker holds it while signing; keep new token access behind it.
+- **Shared certificate objects:** asn1crypto parses an object's fields the
+  first time they are read, and that isn't thread-safe. Two threads reading
+  the same certificate for the first time (the banner check and the
+  Signatures dialog) fail with errors such as `KeyError: No field numbered 1`.
+  Objects kept at module level must be parsed in full before they are shared
+  (`verify.system_roots()` does it with `cert.native`). The in-memory trusted
+  list cache (`verify.load_trusted_list()`, one hour) keeps pickled bytes and
+  hands each caller its own copy.
 - **Background scan:** `dialogs.TokenScanner` (one per window) starts a
   scan when a document is opened and keeps the result, so the sign dialog
   shows certificates at once. Refresh in the dialog rescans; an empty result

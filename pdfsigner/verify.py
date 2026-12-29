@@ -15,7 +15,10 @@ import hashlib
 import io
 import logging
 import os
+import pickle
 import re
+import threading
+import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -368,7 +371,11 @@ def system_roots() -> list[x509.Certificate]:
             data = f.read()
         for _, _, der in pem.unarmor(data, multiple=True):
             try:
-                roots.append(x509.Certificate.load(der))
+                cert = x509.Certificate.load(der)
+                # asn1crypto parses on first access, and that isn't thread
+                # safe; these objects are shared, so parse them now.
+                cert.native
+                roots.append(cert)
             except Exception:
                 pass
         break
@@ -378,9 +385,36 @@ def system_roots() -> list[x509.Certificate]:
 
 # ----- EU Trusted List ---------------------------------------------------------
 
+# Loaded trusted lists, by set of territories: (monotonic time, pickled
+# registry). Parsing and checking the XML takes a second or two even from the
+# file cache, and opening a document validates its signatures before the
+# Signatures dialog does it again. Each caller gets its own unpickled copy:
+# asn1crypto parses certificates lazily, so threads sharing one registry
+# corrupt it. Kept for at most an hour, so with the file cache's 24 hours a
+# list is never used more than a day after it was fetched.
+_TL_MEMORY_MAX_AGE = 3600
+_tl_memory: dict[frozenset[str], tuple[float, bytes]] = {}
+_tl_lock = threading.Lock()  # one load at a time; others wait and reuse it
+
+
 def load_trusted_list(territories: set[str]):
     """Fetch (or read from cache) and verify the EU LOTL and the national
     trusted lists of `territories`. Returns (registry, error strings)."""
+    key = frozenset(territories)
+    with _tl_lock:
+        hit = _tl_memory.get(key)
+        if hit and time.monotonic() - hit[0] < _TL_MEMORY_MAX_AGE:
+            return pickle.loads(hit[1]), []
+        registry, errors = _load_trusted_list(territories)
+        # A partial load (some list failed) is retried next time.
+        if errors:
+            _tl_memory.pop(key, None)
+        else:
+            _tl_memory[key] = (time.monotonic(), pickle.dumps(registry))
+        return registry, errors
+
+
+def _load_trusted_list(territories: set[str]):
     import aiohttp
     from pyhanko.sign.validation.qualified import eutl_fetch
 
