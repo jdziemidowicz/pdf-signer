@@ -35,9 +35,10 @@ general PDF editing features.
   must be created with `--system-site-packages`; `gi` is not installed from
   pip.
 - Python dependencies are in `requirements.txt`: pyHanko with the `pkcs11`,
-  `image-support`, `opentype` and `etsi` extras, plus PyMuPDF (imported as
-  `pymupdf`). The `etsi` extra (xsdata, signxml) is needed to parse EU trusted
-  lists; aiohttp is used to fetch them.
+  `image-support`, `opentype`, `etsi` and `requests` extras, plus PyMuPDF
+  (imported as `pymupdf`). The `etsi` extra (xsdata, signxml) is needed to
+  parse EU trusted lists; aiohttp is used to fetch them. The `requests` extra
+  is needed by pyHanko's timestamp client.
 - Run from the tree: `./run.sh [file.pdf]` (creates `.venv` on first use) or
   `.venv/bin/python -m pdfsigner [file.pdf]`.
 - `PDF_SIGNER_LOG=debug` (or `info`) turns on logging.
