@@ -1046,6 +1046,8 @@ def _format_text(sig_object) -> str:
 
 def _hash_name(name: str) -> str:
     name = name.upper()
+    if name.startswith("SHAKE"):  # "shake256_len": with an output length
+        return name.removesuffix("_LEN")
     if name.startswith("SHA3_"):
         return name.replace("_", "-")
     return re.sub(r"^SHA(?=\d)", "SHA-", name).replace("_", "/")
@@ -1070,8 +1072,8 @@ def _algorithm_text(signer_info, cert: x509.Certificate | None) -> str:
         text = f"RSA{size}, PSS padding, {pss_hash}"
         mgf = _hash_name(params["mask_gen_algorithm"]["parameters"]["algorithm"].native)
         return f"{text} (MGF1 with {mgf}, {params['salt_length'].native}-byte salt)"
-    if kind in ("ed25519", "ed448"):  # the hash is part of the scheme
-        return kind.capitalize()
+    if kind in ("ed25519", "ed448"):  # no key size: the curve is in the name
+        return f"{kind.capitalize()}, {digest}"
     return f"{kind.upper()}{size}, {digest}"  # ECDSA and DSA have no padding
 
 
