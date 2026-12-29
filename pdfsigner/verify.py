@@ -169,6 +169,303 @@ def _patch_skipped_object_numbers():
 _patch_skipped_object_numbers()
 
 
+def _patch_repeated_free_entries():
+    """Don't report a document as modified because a later save lists object
+    numbers as free that were not in use anyway.
+
+    Some signing services (e.g. Autenti) repeat old free entries in the
+    cross-reference table of each save, or add free entries for numbers that
+    were never used. pyHanko takes every free entry for a deleted object and
+    reports a suspicious modification.
+
+    Fix: leave out free entries for numbers that had no object, in any
+    generation, just before that revision. They resolve to null before and
+    after, so nothing changes. Freeing an object that exists is still reported.
+    """
+    from pyhanko.pdf_utils.reader import HistoricalResolver
+
+    original_freed = HistoricalResolver.refs_freed_in_revision
+    original_explicit = HistoricalResolver.explicit_refs_in_revision
+
+    def defines(data, idnum):
+        return idnum in data.standard_xrefs or idnum in data.xrefs_in_objstm
+
+    def was_in_use(xrefs, idnum, revision):
+        for rev in range(revision - 1, -1, -1):
+            data = xrefs.get_xref_data(rev)
+            hybrid = data.hybrid.xref_data if data.hybrid is not None else None
+            if defines(data, idnum) or (hybrid is not None and defines(hybrid, idnum)):
+                return True
+            if idnum in data.freed:
+                return False
+        return False
+
+    def no_op_frees(self):
+        xrefs = self.reader.xrefs
+        data = xrefs.get_xref_data(self.revision)
+        # In a hybrid file, a free entry can hide an object that is defined
+        # in the hybrid stream of the same save, so it does mean something.
+        if data.hybrid is not None:
+            return set()
+        return {ref for ref in original_freed(self)
+                if not defines(data, ref.idnum)
+                and not was_in_use(xrefs, ref.idnum, self.revision)}
+
+    def refs_freed_in_revision(self):
+        return original_freed(self) - no_op_frees(self)
+
+    def explicit_refs_in_revision(self):
+        return original_explicit(self) - no_op_frees(self)
+
+    HistoricalResolver.refs_freed_in_revision = refs_freed_in_revision
+    HistoricalResolver.explicit_refs_in_revision = explicit_refs_in_revision
+
+
+_patch_repeated_free_entries()
+
+
+def _patch_signature_field_tags():
+    """Don't report a tagged document as modified because a later signature
+    added accessibility tags for its own field.
+
+    In a tagged PDF, iText (used by e.g. Autenti) adds a /Form structure
+    element for each new signature field or document timestamp, lists it in the
+    structure tree's /ParentTree and sets /Tabs and /StructParents on the page.
+    None of this is visible, but pyHanko has no rule for it.
+
+    Fix: accept a change to the structure tree if all it does is add such
+    elements for signature fields that are new themselves, and accept the two
+    page entries if the page didn't have them. Any other change to the tags is
+    left unexplained, so it is still reported.
+    """
+    from pyhanko.pdf_utils import generic, misc
+    from pyhanko.sign.diff_analysis import policies
+    from pyhanko.sign.diff_analysis.policy_api import SuspiciousModification
+    from pyhanko.sign.diff_analysis.rules import form_field_rules
+    from pyhanko.sign.diff_analysis.rules_api import ReferenceUpdate, WhitelistRule
+
+    same = policies._is_id
+
+    class Unexpected(Exception):
+        pass
+
+    def require(condition):
+        if not condition:
+            raise Unexpected
+
+    def raw(obj, key):
+        return obj.raw_get(key) if key in obj else None
+
+    def same_except(old, new, ignored):
+        return (isinstance(old, generic.DictionaryObject)
+                and isinstance(new, generic.DictionaryObject)
+                and old.keys() - ignored == new.keys() - ignored
+                and all(same(old.raw_get(k), new.raw_get(k)) for k in old.keys() - ignored))
+
+    def number_tree(node):
+        """The entries of a number tree, and the references of its nodes."""
+        entries, refs = {}, set()
+
+        def walk(node):
+            if isinstance(node, generic.IndirectObject):
+                require(node.reference not in refs)
+                refs.add(node.reference)
+                node = node.get_object()
+            require(isinstance(node, generic.DictionaryObject)
+                    and node.keys() <= {"/Nums", "/Kids", "/Limits"})
+            nums, kids = node.get("/Nums", []), node.get("/Kids", [])
+            require(isinstance(nums, list) and isinstance(kids, list) and len(nums) % 2 == 0)
+            for i in range(0, len(nums), 2):
+                key = nums[i]
+                require(isinstance(key, int) and key not in entries)
+                entries[key] = nums.raw_get(i + 1)
+            for i in range(len(kids)):
+                kid = kids.raw_get(i)
+                require(isinstance(kid, generic.IndirectObject))
+                walk(kid)
+
+        if node is not None:
+            walk(node)
+        return entries, refs
+
+    def children(element):
+        """An element's /K as a list, and the array's reference if indirect."""
+        k = raw(element, "/K")
+        if k is None:
+            return [], None
+        target = k.get_object() if isinstance(k, generic.IndirectObject) else k
+        if isinstance(target, generic.ArrayObject):
+            ref = k.reference if isinstance(k, generic.IndirectObject) else None
+            return [target.raw_get(i) for i in range(len(target))], ref
+        return [k], None
+
+    class SignatureFieldTagRule(WhitelistRule):
+        def apply(self, old, new):
+            try:
+                refs = self._explained(old, new)
+            except (Unexpected, misc.PdfError, KeyError, TypeError, RecursionError):
+                return
+            for ref in refs:
+                yield ReferenceUpdate(ref)
+
+        def _explained(self, old, new):
+            root = raw(new.root, "/StructTreeRoot")
+            if (not isinstance(root, generic.IndirectObject)
+                    or raw(old.root, "/StructTreeRoot") != root):
+                return set()
+            root_ref = root.reference
+            explained = set()
+            added = {}  # new element -> the /StructParent key of its field
+
+            def check_parent(ref):
+                """Only elements for new signature fields were appended."""
+                before, after = old.get_object(ref), new.get_object(ref)
+                ignored = {"/K"}
+                if ref == root_ref:
+                    ignored |= {"/ParentTree", "/ParentTreeNextKey"}
+                require(same_except(before, after, ignored))
+                old_kids, old_array = children(before)
+                new_kids, new_array = children(after)
+                require(len(new_kids) >= len(old_kids)
+                        and all(map(same, old_kids, new_kids)))
+                if new_array is not None:
+                    require(new_array == old_array or old.is_ref_unassignable(new_array))
+                    explained.add(new_array)
+                for kid in new_kids[len(old_kids):]:
+                    require(isinstance(kid, generic.IndirectObject))
+                    check_added(kid.reference, ref)
+                explained.add(ref)
+
+            def check_added(ref, parent):
+                element = new.get_object(ref)
+                require(old.is_ref_unassignable(ref) and ref not in added
+                        and isinstance(element, generic.DictionaryObject)
+                        and element.keys() <= {"/Type", "/S", "/P", "/Pg", "/K"}
+                        and element.get("/Type", "/StructElem") == "/StructElem"
+                        and element["/S"] == "/Form"
+                        and element.raw_get("/P").reference == parent)
+                link = element.raw_get("/K")
+                require(isinstance(link, generic.DictionaryObject)
+                        and link.keys() <= {"/Type", "/Obj", "/Pg"}
+                        and link["/Type"] == "/OBJR")
+                field_ref = link.raw_get("/Obj")
+                require(isinstance(field_ref, generic.IndirectObject)
+                        and old.is_ref_unassignable(field_ref.reference))
+                widget = field_ref.get_object()
+                require(widget["/FT"] == "/Sig" and widget["/Subtype"] == "/Widget")
+                for holder in (element, link):
+                    if "/Pg" in holder:
+                        require(holder.raw_get("/Pg") == widget.raw_get("/P"))
+                added[ref] = widget["/StructParent"]
+                explained.add(ref)
+
+            check_parent(root_ref)
+            for ref in new.explicit_refs_in_revision():
+                if ref == root_ref or old.is_ref_unassignable(ref):
+                    continue
+                obj = new.get_object(ref)
+                if (isinstance(obj, generic.DictionaryObject)
+                        and not isinstance(obj, generic.StreamObject)
+                        and "/S" in obj and "/K" in obj and "/P" in obj):
+                    check_parent(ref)
+
+            old_root, new_root = old.get_object(root_ref), new.get_object(root_ref)
+            old_next = old_root.get("/ParentTreeNextKey", 0)
+            new_next = new_root.get("/ParentTreeNextKey", old_next)
+            require(isinstance(new_next, int) and new_next >= old_next)
+            old_entries, old_nodes = number_tree(raw(old_root, "/ParentTree"))
+            new_entries, new_nodes = number_tree(raw(new_root, "/ParentTree"))
+            require(old_entries.keys() <= new_entries.keys())
+            for node in new_nodes:
+                require(node in old_nodes or old.is_ref_unassignable(node))
+            explained |= new_nodes
+            for key, value in new_entries.items():
+                if key not in old_entries:
+                    require(isinstance(value, generic.IndirectObject)
+                            and added.get(value.reference) == key)
+                elif not same(old_entries[key], value):
+                    # iText writes a new copy of the array
+                    require(same(old_entries[key].get_object(), value.get_object())
+                            and isinstance(value.get_object(), generic.ArrayObject))
+                    if isinstance(value, generic.IndirectObject):
+                        require(old.is_ref_unassignable(value.reference))
+                        explained.add(value.reference)
+            return explained
+
+    policies.DEFAULT_DIFF_POLICY.global_rules.append(
+        SignatureFieldTagRule().as_qualified(ModificationLevel.LTA_UPDATES))
+
+    original = form_field_rules.compare_dicts
+
+    def added_page_entries(old_page, new_page):
+        entries = set()
+        if "/Tabs" not in old_page and raw(new_page, "/Tabs") == "/S":
+            entries.add("/Tabs")
+        key = raw(new_page, "/StructParents")
+        if "/StructParents" not in old_page and isinstance(key, int):
+            # It must not tie the page to tags that were there before
+            root = old_page.raw_get("/Parent").get_pdf_handler().root
+            if ("/StructTreeRoot" in root and key not in
+                    number_tree(raw(root["/StructTreeRoot"], "/ParentTree"))[0]):
+                entries.add("/StructParents")
+        return entries
+
+    def compare_dicts(old_dict, new_dict, ignored=frozenset(), raise_exc=True):
+        # Only pages are compared with /Annots left out
+        try:
+            return original(old_dict, new_dict, ignored, raise_exc)
+        except SuspiciousModification:
+            if ignored != {"/Annots"} or not isinstance(new_dict, generic.DictionaryObject):
+                raise
+            try:
+                extra = added_page_entries(old_dict, new_dict)
+            except (Unexpected, misc.PdfError, KeyError, TypeError, AttributeError,
+                    RecursionError):
+                extra = set()
+            if not extra:
+                raise
+            return original(old_dict, new_dict, ignored | extra, raise_exc)
+
+    form_field_rules.compare_dicts = compare_dicts
+
+
+_patch_signature_field_tags()
+
+
+def _patch_non_text_name_attributes():
+    """Let asn1crypto compare and show names with attributes that aren't plain
+    text.
+
+    Its comparison only handles strings, and fails with a TypeError for e.g.
+    postalAddress (2.5.4.16, a list of lines), which some company seal
+    certificates have. Compare such values by their encoding instead. Prepared
+    text always starts with a space, so the two can't be confused. For display,
+    join the lines with commas.
+    """
+    original = x509.NameTypeAndValue.prepped_value.fget
+
+    def prepped_value(self):
+        if self._prepped is None and not isinstance(self["value"].native, str):
+            self._prepped = "#" + self["value"].dump().hex()
+        return original(self)
+
+    x509.NameTypeAndValue.prepped_value = property(prepped_value)
+
+    original_humanize = x509.Name._recursive_humanize
+
+    def humanize(self, value):
+        text = original_humanize(self, value)
+        if isinstance(text, dict):  # a sequence asn1crypto has no definition for
+            text = ", ".join(str(line) for line in text.values())
+        return text if isinstance(text, str) else str(text)
+
+    x509.Name._recursive_humanize = humanize
+    x509.NameType._map.setdefault("2.5.4.16", "Postal Address")
+
+
+_patch_non_text_name_attributes()
+
+
 def _patch_vri_keys():
     """Make add_validation_info() write VRI entries under the right key.
 

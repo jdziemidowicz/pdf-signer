@@ -175,6 +175,22 @@ There is no automated test suite. Verify changes by running the code:
   `verify._patch_skipped_object_numbers()` accepts numbers that were never
   defined, freed or referred to. Keep the "referred to" check: defining an
   object that signed content already points to changes that content.
+- **Repeated free entries:** some services (Autenti) list unused object numbers
+  as free again in every save. pyHanko takes each one for a deleted object, so
+  earlier signatures looked "modified". `verify._patch_repeated_free_entries()`
+  ignores them only if the number had no object, in any generation, just before
+  that save. Freeing an object in use must still be reported.
+- **Tags for signature fields:** in tagged PDFs, iText adds a `/Form` structure
+  element for each new signature field, plus `/Tabs` and `/StructParents` on
+  the page. pyHanko has no rule for that. `verify._patch_signature_field_tags()`
+  accepts it only if nothing but elements for new signature fields was added
+  and all existing tags are unchanged. When touching it, check that edited tags
+  (reordered kids, `/ActualText`, `/RoleMap`, redirected ParentTree entries) are
+  still reported as modifications.
+- **Names with non-text attributes:** asn1crypto fails with a `TypeError` on
+  certificate names with e.g. `postalAddress` (company seals), which made the
+  whole validation fail. `verify._patch_non_text_name_attributes()` fixes
+  comparing and showing them.
 - **Long-term validation:** `verify.ltv_context_factory()` builds contexts
   that trust the EU Trusted List *and* the system roots (via
   `AnyTrustManager`), because the signer and the TSA may be anchored
