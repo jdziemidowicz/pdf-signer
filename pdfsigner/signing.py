@@ -19,9 +19,11 @@ from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
 from pyhanko.pdf_utils.reader import PdfFileReader
 from pyhanko.pdf_utils.text import TextBoxStyle
 from pyhanko.sign import fields, signers
+from pyhanko.sign.attributes import TSTProvider
 from pyhanko.sign.fields import SigSeedSubFilter
 from pyhanko.sign.pkcs11 import PKCS11Signer, _hash_fully
 from pyhanko.sign.signers.pdf_byterange import BuildProps
+from pyhanko.sign.signers.pdf_cms import UnsignedAttributeProviderSpec
 from pyhanko_certvalidator.registry import SimpleCertificateStore
 from pyhanko.stamp import StaticStampStyle, TextStampStyle
 
@@ -159,6 +161,24 @@ class _Signer(PKCS11Signer):
         leaf = self.signing_cert.dump()
         return SimpleCertificateStore.from_certs(
             [c for c in super().cert_registry if c.dump() != leaf])
+
+
+# Hash for the timestamp over the signature. pyHanko uses the signature's
+# hash, but timestamp servers often refuse SHAKE256 (Ed448).
+def _timestamp_digest(digest_algorithm: str) -> str:
+    return "sha512" if digest_algorithm == "shake256" else digest_algorithm
+
+
+class _SignatureTimestamp(UnsignedAttributeProviderSpec):
+    """Timestamps the signature value, as pyHanko's default does, but with
+    a hash timestamp servers accept (`_timestamp_digest`)."""
+
+    def __init__(self, timestamper):
+        self.timestamper = timestamper
+
+    def unsigned_attr_providers(self, signature, signed_attrs, digest_algorithm):
+        yield TSTProvider(digest_algorithm=_timestamp_digest(digest_algorithm),
+                          data_to_ts=signature, timestamper=self.timestamper)
 
 
 class _PssSigner(_Signer):
@@ -395,6 +415,8 @@ def sign(req: SignRequest) -> list[str]:
             signature_mechanism=_PSS_SHA256 if req.pss else None,
             base_sign_kwargs=sign_kwargs,
         )
+        if timestamper is not None:
+            signer.unsigned_attr_prov_spec = _SignatureTimestamp(timestamper)
         signer_name = entry.subject_name
 
         rotation = pl.rotation % 360
@@ -414,13 +436,20 @@ def sign(req: SignRequest) -> list[str]:
             docmdp_permissions=(fields.MDPPerm.NO_CHANGES if req.lock
                                 else fields.MDPPerm.FILL_FORMS),
         )
+        archive = req.archive_timestamp and timestamper is not None and ltv_context is not None
+        if archive and meta.md_algorithm == "shake256":
+            # pyHanko makes the document timestamp with the signature's hash,
+            # which timestamp servers often refuse.
+            archive = False
+            notes.append("Signed without an archive timestamp: it isn't "
+                         "supported for Ed448 keys.")
         if ltv_context is not None:
             meta = dataclasses.replace(
                 meta,
                 embed_validation_info=True,
                 validation_context=ltv_context(),
                 signer_key_usage=verify.signing_key_usage(entry.cert),
-                use_pades_lta=req.archive_timestamp and timestamper is not None,
+                use_pades_lta=archive,
                 timestamp_field_name=f"{field_name}ArchiveTimestamp",
             )
         box = (min(pl.x1, pl.x2), min(pl.y1, pl.y2), max(pl.x1, pl.x2), max(pl.y1, pl.y2))
