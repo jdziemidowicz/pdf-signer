@@ -205,6 +205,18 @@ def _is_ca(cert: x509.Certificate) -> bool:
         return False
 
 
+# Yubico's arc for the extensions in PIV attestation certificates
+# (firmware version, serial number, PIN and touch policy, form factor)
+_YUBICO_ATTESTATION = "1.3.6.1.4.1.41482.3."
+
+
+def _is_attestation(cert: x509.Certificate) -> bool:
+    """True for certificates a YubiKey makes to vouch for its own keys. They
+    share the ID and key of the real certificate, but don't name the user."""
+    return any(ext["extn_id"].dotted.startswith(_YUBICO_ATTESTATION)
+               for ext in cert["tbs_certificate"]["extensions"])
+
+
 def _read_certs(session) -> list[tuple[x509.Certificate, bytes, str]]:
     certs = []
     for obj in session.get_objects({Attribute.CLASS: ObjectClass.CERTIFICATE}):
@@ -246,6 +258,7 @@ def _issuer_chain(cert: x509.Certificate, cas: list[x509.Certificate]) -> list[x
 
 
 def _entries_from_certs(base: dict, certs) -> list[CertEntry]:
+    certs = [c for c in certs if not _is_attestation(c[0])]
     ca_certs = [c for c, _, _ in certs if _is_ca(c)]
     # Signing candidates are end-entity certs; if a token holds only CA-flagged
     # certs (e.g. self-signed test certificates), offer those.

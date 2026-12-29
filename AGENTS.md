@@ -130,6 +130,12 @@ There is no automated test suite. Verify changes by running the code:
 - **Tokens without visible certificates:** a token that shows no certificate
   without a login is not listed, on purpose. Don't add a "log in to see
   certificates" entry: it is misleading for empty tokens.
+- **YubiKey attestation certificates:** `libykcs11.so` also lists the
+  certificates the YubiKey makes to vouch for its keys. They have the same
+  CKA_ID and public key as the user's certificate, so signing with one would
+  work but name the wrong signer. `token._is_attestation()` recognises them by
+  Yubico's extensions; they are dropped before the CA check, or a YubiKey
+  without user certificates would offer its attestation CA.
 - **One token user at a time:** two threads using the same PKCS#11 module
   at once corrupt memory (segfaults, "malloc(): unaligned tcache chunk" with
   SoftHSM). `token.scan_all()` takes `token.token_lock`, and the signing
