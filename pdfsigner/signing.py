@@ -33,7 +33,6 @@ from .config import APPEARANCE_IMAGE, APPEARANCE_IMAGE_TEXT, APPEARANCE_TEXT, ch
 
 log = logging.getLogger(__name__)
 
-DATA_DIR = Path(__file__).parent / "data"
 # Opacity of the stamp image when text is drawn over it (also in the preview)
 IMAGE_BEHIND_TEXT_OPACITY = 0.3
 STAMP_MARGIN = 2  # points around the stamp's image and text

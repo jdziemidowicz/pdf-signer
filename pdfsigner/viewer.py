@@ -106,7 +106,6 @@ class PageView(Gtk.Widget):
         self.set_focusable(True)
         self.set_halign(Gtk.Align.CENTER)
         self.set_valign(Gtk.Align.START)
-        self.add_css_class("pdf-page")
 
     # ----- document / layout -----------------------------------------------
 
