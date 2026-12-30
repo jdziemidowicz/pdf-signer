@@ -392,7 +392,9 @@ def sign(req: SignRequest) -> list[str]:
                 ltv_context = make_context
             else:
                 log.info("signing without LTV: %s", problem)
-                notes.append("Signed without long-term validation data: " + problem + ".")
+                notes.append("Signed without long-term validation data: " + problem + ". "
+                             "Viewers such as Acrobat Reader will report that the "
+                             "signature is not LTV enabled.")
 
         if req.pss:
             if entry.cert.public_key.algorithm != "rsa":

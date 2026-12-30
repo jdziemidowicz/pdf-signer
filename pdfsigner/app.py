@@ -545,9 +545,8 @@ class MainWindow(Adw.ApplicationWindow):
         toast.connect("button-clicked", lambda *_: self._show_in_folder(req.output_path))
         self.toasts.add_toast(toast)
         if notes:
-            show_error(self, "Signed without long-term validation",
-                       "\n\n".join(notes) + "\n\nThe signature is valid, but viewers such as "
-                       "Acrobat Reader will report that it is not LTV enabled.")
+            # Each note says what was left out and what that means
+            show_error(self, "Document signed, with limitations", "\n\n".join(notes))
         return False
 
     def _show_in_folder(self, path):
