@@ -397,13 +397,12 @@ def main() -> int:
     print_list(certs, verbose)
     if not getattr(args, "keys", False):
         return 0
+    if not certs:
+        # The PIN is only sent to a token recognised by one of its certificates.
+        print("Private keys can only be listed for a token that shows a certificate.",
+              file=sys.stderr)
+        return 1
     entries = {c.slot_id: token_entry(args.module, c) for c in certs}
-    if not entries:
-        for slot in tk.load_module(args.module).get_slots(token_present=True):
-            label, serial = tk._token_ident(slot.get_token())
-            entries[slot.slot_id] = tk.CertEntry(
-                module=args.module, slot_id=slot.slot_id, token_label=label,
-                token_serial=serial, protected_auth=False)
     status = 0
     for slot_id, entry in sorted(entries.items()):
         session = login(entry)
